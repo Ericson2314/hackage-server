@@ -93,7 +93,7 @@ instance Migrate PkgInfo_v1 where
                  [ (cf, migrateUploadInfo ui) | (cf, ui) <- d ]
                  (migrateUploadInfo e)
       where
-        migrateUploadInfo (UTCTime_v0 ts, UserId_v0 uid) = (ts, UserId uid)
+        migrateUploadInfo (UTCTime_v0 ts, UserId_v0 uid) = (ts, UserId (fromIntegral uid))
 
 deriveSafeCopy 2 'extension ''PkgInfo_v1
 

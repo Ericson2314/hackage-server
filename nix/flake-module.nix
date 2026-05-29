@@ -1,4 +1,4 @@
-{ withSystem, ... }:
+{ withSystem, inputs, ... }:
 
 {
   flake.nixosModules.default = { config, lib, pkgs, ... }:
@@ -11,7 +11,9 @@
 
   perSystem = { system, lib, config, pkgs, ... }:
   let
-    basePackages = pkgs.haskell.packages.ghc912;
+    basePackages = pkgs.haskell.packages.ghc912.override {
+      all-cabal-hashes = inputs.all-cabal-hashes;
+    };
 
     hackageUntilNixpkgsHas = name: version: hash:
       let nixpkgsVersion = basePackages.${name}.version;
@@ -189,11 +191,16 @@
         Cabal = { super, ... }:
           { custom = _: super.Cabal_3_16_1_0; };
 
+        pqueue.jailbreak = true;
+
         sandwich.check = false;
 
         threads.check = false;
 
         unicode-data.check = false;
+
+        # Tests require Docker to spin up a PostgreSQL instance
+        beam-postgres.check = false;
       };
       packages = {
         # https://community.flake.parts/haskell-flake/dependency#path
@@ -219,6 +226,9 @@
         # https://github.com/haskell/security-advisories/blob/main/advisories/published/2026/HSEC-2026-0018.md
         unordered-containers = hackageUntilNixpkgsHas "unordered-containers" "0.2.21.1"
           "sha256-Ra7HD9CCpZZddKoLzIXKILbiGCXKJEBOfK2JYUDd6Bw=";
+        beam-core.source = "0.11.1.0";
+        beam-migrate.source = "0.6.0.0";
+        beam-postgres.source = "0.6.1.0";
       };
       devShell = {
         tools = hp: {
@@ -240,10 +250,9 @@
             fontconfig
             freetype
             expat
-
-            # For running CsvToPostgresTest locally
             postgresql
           ;
+          inherit (pkgs.postgresql) pg_config;
         };
         hlsCheck.enable = false;
       };

@@ -72,8 +72,8 @@ renderVouchers lookupUserInfo (uid, timestamp) = do
   pure . toUTF8LBS . prettyHtmlFragment . li . stringToHtml $ name <> " vouched on " <> formatShow iso8601Format newUTCTime
 
 initVouchFeature :: ServerEnv -> IO (UserFeature -> UploadFeature -> IO VouchFeature)
-initVouchFeature ServerEnv{serverStateDir, serverTemplatesDir, serverTemplatesMode} = do
-  vouchBackend <- acidStore serverStateDir
+initVouchFeature ServerEnv{serverPgConn, serverTemplatesDir, serverTemplatesMode} = do
+  vouchBackend <- acidStore serverPgConn
   templates <- loadTemplates serverTemplatesMode [ serverTemplatesDir, serverTemplatesDir </> "Html"]
                                                  ["vouch.html"]
   vouchTemplate <- getTemplate templates "vouch.html"

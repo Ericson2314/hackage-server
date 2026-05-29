@@ -9,9 +9,7 @@
 module Distribution.Server.Features.UserNotify (
     UserNotifyFeature(..),
     getUserNotificationsOnRelease,
-    importNotifyPref,
     initUserNotifyFeature,
-    notifyDataToCSV,
 
     -- * getNotificationEmails
     getNotificationEmails,
@@ -21,7 +19,6 @@ module Distribution.Server.Features.UserNotify (
 import Distribution.Server.Features.UserDetails.Types
 import qualified Distribution.Server.Features.UserNotify.Acid.Component as AcidComponent
 import qualified Distribution.Server.Features.UserNotify.Store as Store
-import Distribution.Server.Features.UserNotify.Backup
 import Distribution.Server.Features.UserNotify.Types
 import Prelude hiding (lookup)
 import Distribution.Package
@@ -222,10 +219,10 @@ initUserNotifyFeature :: ServerEnv
                           -> ReverseFeature
                           -> VouchFeature
                           -> IO UserNotifyFeature)
-initUserNotifyFeature ServerEnv{ serverStateDir, serverTemplatesDir,
+initUserNotifyFeature ServerEnv{ serverPgConn, serverTemplatesDir,
                                      serverTemplatesMode } = do
     -- Canonical state
-    notifyBackend <- AcidComponent.acidStore serverStateDir
+    notifyBackend <- AcidComponent.acidStore serverPgConn
 
     -- Page templates
     templates <- loadTemplates serverTemplatesMode
