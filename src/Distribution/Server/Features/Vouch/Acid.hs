@@ -38,7 +38,6 @@ acidStore pool =
             liftIO $ dbAddVouchIfAllowed pool vouchee voucher now voucherIsUploader voucheeIsUploader
         , Store.drainQueuedNotifications = liftIO $ dbDrainNotNotified pool
         }
-    , Store.backendState = []  -- no AcidState; data lives in PostgreSQL
     }
 
 ------------------------------------------------------------------------

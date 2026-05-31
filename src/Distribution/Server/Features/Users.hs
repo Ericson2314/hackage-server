@@ -297,7 +297,7 @@ userFeature :: Templates
             -> GroupResource
             -> ServerEnv
             -> (UserFeature, UserGroup)
-userFeature templates UserStore.Backend{backendStore = userStore, backendState = userStateComponents, backendAcidUserDb}
+userFeature templates UserStore.Backend{backendStore = userStore, backendAcidUserDb}
              groupIndex userAdded authFailHook groupChangedHook
              adminGroup adminResource userFeatureServerEnv
   = (UserFeature {..}, adminGroupDesc)
@@ -317,7 +317,6 @@ userFeature templates UserStore.Backend{backendStore = userStore, backendState =
               groupResource adminResource
             , groupUserResource adminResource
             ]
-      , featureState = userStateComponents
       , featureCaches = [
             CacheComponent {
               cacheDesc       = "user group index",
