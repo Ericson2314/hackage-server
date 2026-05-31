@@ -1,6 +1,5 @@
 module Distribution.Server.Features.Core.Acid
   ( acidStore
-  , packagesStateComponent
   ) where
 
 import Distribution.Server.Features.Core.Db
@@ -21,16 +20,13 @@ import qualified Data.List.NonEmpty as NE
 import qualified Data.Map as Map
 import Data.Ord (Down(Down))
 
-import Control.Concurrent.MVar (swapMVar)
-
 acidStore :: ServerEnv -> Verbosity -> PgConnection -> IO Backend
 acidStore env verbosity conn = do
-  packagesState <- packagesStateComponent verbosity conn
   let withIndex :: MonadIO m => (PackageIndex.PackageIndex PkgInfo -> a) -> m a
-      withIndex f = f . Acid.packageIndex <$> queryState packagesState Acid.GetPackagesState
+      withIndex f = liftIO $ f . Acid.packageIndex <$> dbGetPackagesState conn
   pure Backend {
       backendStore = Store {
-          getPackagesState       = queryState packagesState Acid.GetPackagesState
+          getPackagesState       = liftIO $ dbGetPackagesState conn
         , lookupPackageName      = \pkgname -> withIndex (`PackageIndex.lookupPackageName` pkgname)
         , lookupPackageId        = \pkgid -> withIndex (`PackageIndex.lookupPackageId` pkgid)
         , lookupPackageNames     = \pkgnames -> withIndex $ \index ->
@@ -58,40 +54,23 @@ acidStore env verbosity conn = do
                                               $ versions
                                         }
         , addPackage             = \pkginfo uploadinfo username entries ->
-                                     updateState packagesState (Acid.AddPackage3 pkginfo uploadinfo username entries)
+                                     liftIO $ dbModifyPackagesState conn (Acid.addPackage3 pkginfo uploadinfo username entries)
         , deletePackage          = \pkgid ->
-                                     updateState packagesState (Acid.DeletePackage pkgid)
+                                     liftIO $ dbModifyPackagesState conn (Acid.deletePackage pkgid)
         , addPackageRevision     = \pkgid cabalfile uploadinfo username ->
-                                     updateState packagesState (Acid.AddPackageRevision2 pkgid cabalfile uploadinfo username)
+                                     liftIO $ dbModifyPackagesState conn (Acid.addPackageRevision2 pkgid cabalfile uploadinfo username)
         , addPackageTarball      = \pkgid tarball uploadinfo ->
-                                     updateState packagesState (Acid.AddPackageTarball pkgid tarball uploadinfo)
+                                     liftIO $ dbModifyPackagesState conn (Acid.addPackageTarball pkgid tarball uploadinfo)
         , setPackageUploader     = \pkgid userid ->
-                                     updateState packagesState (Acid.SetPackageUploader pkgid userid)
+                                     liftIO $ dbModifyPackagesState conn (Acid.setPackageUploader pkgid userid)
         , setPackageUploadTime   = \pkgid time ->
-                                     updateState packagesState (Acid.SetPackageUploadTime pkgid time)
+                                     liftIO $ dbModifyPackagesState conn (Acid.setPackageUploadTime pkgid time)
         , addOtherIndexEntry     = \entry ->
-                                     updateState packagesState (Acid.AddOtherIndexEntry entry)
+                                     liftIO $ dbModifyPackagesState_ conn (Acid.addOtherIndexEntry entry)
         }
-    , backendState   = [abstractAcidStateComponent packagesState]
-    , backendMigrate = migrate env verbosity packagesState
+    , backendState   = []  -- no AcidState; data lives in PostgreSQL
+    , backendMigrate = migrate env verbosity conn
     }
-
-packagesStateComponent :: Verbosity -> PgConnection -> IO (StateComponent AcidState Acid.PackagesState)
-packagesStateComponent verbosity conn = do
-  -- Load state
-  st <- logTiming verbosity "Loaded PackagesState" $
-          runPgTx conn loadPackagesState
-
-  pgSt <- mkAcidState conn st savePackagesState
-  return StateComponent {
-       stateDesc    = "Main package database"
-     , stateHandle  = pgSt
-     , getState     = queryPg pgSt (runQueryEvent Acid.GetPackagesState)
-     , putState     = \s -> do
-         runPgTx conn (savePackagesState s)
-         _ <- swapMVar (pgMVar pgSt) s
-         return ()
-     }
 
 -- | One-off complex migration
 --
@@ -112,19 +91,19 @@ packagesStateComponent verbosity conn = do
 -- Fortunately, since all these changes were introduced at the same time,
 -- we can use the check for the existence of the update log to see if we
 -- need any other kind of migration.
-migrate :: ServerEnv -> Verbosity -> StateComponent AcidState Acid.PackagesState -> IO Users -> IO ()
-migrate env verbosity packagesState getUserDb = do
+migrate :: ServerEnv -> Verbosity -> PgConnection -> IO Users -> IO ()
+migrate env verbosity conn getUserDb = do
     migrateUpdateLog <- (isLeft . Acid.packageUpdateLog) <$>
-                           queryState packagesState Acid.GetPackagesState
+                           dbGetPackagesState conn
     when migrateUpdateLog $ do
       -- Migrate Acid.PackagesState (introduce package update log)
       logTiming verbosity "migrating package update log" $ do
         userdb <- getUserDb
-        updateState packagesState (Acid.MigrateAddUpdateLog userdb)
+        dbModifyPackagesState_ conn (Acid.migrateAddUpdateLog userdb)
 
       -- Migrate PkgTarball
       logTiming verbosity "migrating PkgTarball" $
-        migratePkgTarball_v1_to_v2 env packagesState
+        migratePkgTarball_v1_to_v2 env conn
 
       -- Create a checkpoint
       --
@@ -140,4 +119,4 @@ migrate env verbosity packagesState getUserDb = do
       -- reconstruct the package log rather than use the package log as it was
       -- constructed in the first place, and we might potentially lose
       -- information.
-      createCheckpoint (stateHandle packagesState)
+      return () -- each update is already durable
