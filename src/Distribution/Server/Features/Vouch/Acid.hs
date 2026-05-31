@@ -25,19 +25,20 @@ import GHC.Generics (Generic)
 import Data.Int (Int32)
 import Database.Beam
 import Database.Beam.Postgres
-import Control.Concurrent.MVar (swapMVar)
+import qualified Database.PostgreSQL.Simple as PG
+import Distribution.Server.Framework.PgTx (pgTxRaw)
+import Distribution.Server.Features.Vouch.Types (VouchError, VouchSuccess(..), judgeVouchWith)
 
 acidStore :: PgConnection -> IO Store.Backend
-acidStore pgConn = do
-  vouchState <- vouchStateComponent pgConn
+acidStore pool =
   pure Store.Backend {
       Store.backendStore = Store.Store {
-          Store.getVouchesFor = \uid -> Map.fromList <$> queryState vouchState (Acid.GetVouchesFor uid)
+          Store.getVouchesFor = \uid -> liftIO $ Map.fromList <$> dbGetVouchesFor pool uid
         , Store.addVouchIfAllowed = \vouchee voucher now voucherIsUploader voucheeIsUploader ->
-            updateState vouchState (Acid.AddVouchIfAllowed vouchee voucher now voucherIsUploader voucheeIsUploader)
-        , Store.drainQueuedNotifications = updateState vouchState Acid.DrainQueuedNotifications
+            liftIO $ dbAddVouchIfAllowed pool vouchee voucher now voucherIsUploader voucheeIsUploader
+        , Store.drainQueuedNotifications = liftIO $ dbDrainNotNotified pool
         }
-    , Store.backendState = [abstractAcidStateComponent vouchState]
+    , Store.backendState = []  -- no AcidState; data lives in PostgreSQL
     }
 
 ------------------------------------------------------------------------
@@ -127,20 +128,77 @@ chunksOf :: Int -> [a] -> [[a]]
 chunksOf _ [] = []
 chunksOf n xs = let (h, t) = splitAt n xs in h : chunksOf n t
 
+
 ------------------------------------------------------------------------
+-- Direct database operations (no MVar, no event sourcing)
+--
 
-vouchStateComponent :: PgConnection -> IO (StateComponent AcidState Acid.VouchData)
-vouchStateComponent serverPgConn = do
-  st <- runPgTx serverPgConn loadVouchData
+-- | Get vouches for a specific user
+dbGetVouchesFor :: PgConnection -> UserId -> IO [(UserId, UTCTime)]
+dbGetVouchesFor pool (UserId uid) = do
+  rows <- runBeamPg pool $
+    runSelectReturningList $ select $
+      filter_ (\r -> _veVoucheeId r ==. val_ (fromIntegral uid)) $
+      all_ vouchesTable
+  return [ (UserId (fromIntegral vid), ts) | VouchEntryRow _ vid ts <- rows ]
 
-  pgSt <- mkAcidState serverPgConn st saveVouchData
-  pure StateComponent
-    { stateDesc = "Keeps track of vouches"
-    , stateHandle = pgSt
-    , getState = queryPg pgSt (runQueryEvent Acid.GetVouchesData)
-    , putState = \s -> do
-        runPgTx serverPgConn (saveVouchData s)
-        _ <- swapMVar (pgMVar pgSt) s
-        return ()
-    }
+-- | Drain queued notifications: return users and clear the set
+dbDrainNotNotified :: PgConnection -> IO [UserId]
+dbDrainNotNotified pool =
+  runPgTx pool $ do
+    rows <- beamTx $
+      runSelectReturningList $ select $ all_ notNotifiedTable
+    beamTx $
+      runDelete $ delete notNotifiedTable (\_ -> val_ True)
+    return [ UserId (fromIntegral uid) | VouchNotNotifiedRow uid <- rows ]
 
+-- | Write full state to DB (for backup restore)
+dbPutAllVouchData :: PgConnection -> Acid.VouchData -> IO ()
+dbPutAllVouchData pool (Acid.VouchData vouches nn) =
+  runPgTx pool $ do
+    beamTx $ runDelete $ delete vouchesTable (\_ -> val_ True)
+    beamTx $ runDelete $ delete notNotifiedTable (\_ -> val_ True)
+    let vouchRows = [ VouchEntryRow (fromIntegral voucheeId) (fromIntegral voucherId) vouchedAt
+                    | (UserId voucheeId, vs) <- Map.toList vouches
+                    , (UserId voucherId, vouchedAt) <- vs ]
+    mapM_ (\chunk -> beamTx $
+      runInsert $ insert vouchesTable $ insertValues chunk) (chunksOf 1000 vouchRows)
+    let nnRows = [ VouchNotNotifiedRow (fromIntegral uid) | UserId uid <- Set.toList nn ]
+    mapM_ (\chunk -> beamTx $
+      runInsert $ insert notNotifiedTable $ insertValues chunk) (chunksOf 1000 nnRows)
+
+
+-- | Record a vouch if 'judgeVouchWith' allows it, and queue the vouchee's
+-- notification if this completes their vouches. Returns the result and the
+-- vouchee's vouches from before this one.
+--
+-- The check and the writes are one transaction, which first takes a lock
+-- shared by every call, so that concurrent vouches are judged one at a time,
+-- as acid-state's updates were.
+dbAddVouchIfAllowed :: PgConnection -> UserId -> UserId -> UTCTime -> Bool -> Bool
+                    -> IO (Either VouchError (VouchSuccess, Map.Map UserId UTCTime))
+dbAddVouchIfAllowed pool vouchee@(UserId voucheeId) voucher@(UserId voucherId) now voucherIsUploader voucheeIsUploader =
+  runPgTx pool $ do
+    _ <- pgTxRaw $ \conn -> PG.execute_ conn "SELECT pg_advisory_xact_lock(hashtext('vouches'))"
+    existing <- vouchesForTx vouchee
+    forVoucher <- vouchesForTx voucher
+    case judgeVouchWith voucherIsUploader voucheeIsUploader now forVoucher existing voucher of
+      Left err -> pure (Left err)
+      Right result -> do
+        beamTx $
+          runInsert $ insert vouchesTable $ insertValues
+            [VouchEntryRow (fromIntegral voucheeId) (fromIntegral voucherId) now]
+        case result of
+          AddVouchComplete ->
+            beamTx $
+              runInsert $ insert notNotifiedTable $ insertValues
+                [VouchNotNotifiedRow (fromIntegral voucheeId)]
+          AddVouchIncomplete _ -> pure ()
+        pure (Right (result, existing))
+  where
+    vouchesForTx (UserId uid) = do
+      rows <- beamTx $
+        runSelectReturningList $ select $
+          filter_ (\r -> _veVoucheeId r ==. val_ (fromIntegral uid)) $
+          all_ vouchesTable
+      pure $ Map.fromList [ (UserId (fromIntegral vid), ts) | VouchEntryRow _ vid ts <- rows ]
