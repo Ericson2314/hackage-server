@@ -1,63 +1,36 @@
+{-# LANGUAGE OverloadedStrings #-}
 module Distribution.Server.Features.Upload.Backup (
     maintainerBackup,
-    maintToExport,
-    maintToCSV
+    maintToExport
   ) where
 
 import Distribution.Server.Features.Upload.State
 
-import Distribution.Server.Users.Types (UserId)
 import Distribution.Server.Users.UserIdSet (UserIdSet)
 import qualified Distribution.Server.Users.UserIdSet as UserIdSet
 import Distribution.Server.Framework.BackupRestore
-import Distribution.Server.Framework.BackupDump
 
 import Distribution.Package
 import Distribution.Text
-import Data.Version
-import Text.CSV (CSV, Record)
+import qualified Data.ByteString.Char8 as BS8
 
 import Data.Map (Map)
 import qualified Data.Map as Map
 
+maintainersTable :: Table
+maintainersTable = Table "maintainers" ["pkg_name", "user_id"]
 
--------------------------------------------------------------------------------
--- Maintainer groups backup
 maintainerBackup :: RestoreBackup PackageMaintainers
-maintainerBackup = updateMaintainers Map.empty
-
-updateMaintainers :: Map PackageName UserIdSet -> RestoreBackup PackageMaintainers
-updateMaintainers mains = RestoreBackup {
-    restoreEntry = \entry -> do
-      case entry of
-        BackupByteString ["maintainers.csv"] bs -> do
-          csv    <- importCSV "maintainers.csv" bs
-          mains' <- importMaintainers csv mains
-          return (updateMaintainers mains')
-        _ ->
-          return (updateMaintainers mains)
-  , restoreFinalize =
-      return $ PackageMaintainers mains
-  }
-
-importMaintainers :: CSV -> Map PackageName UserIdSet -> Restore (Map PackageName UserIdSet)
-importMaintainers = concatM . map fromRecord . drop 2
+maintainerBackup = PackageMaintainers <$> restoreTables Map.empty [(maintainersTable, addRow)]
   where
-    fromRecord :: Record -> Map PackageName UserIdSet -> Restore (Map PackageName UserIdSet)
-    fromRecord (packageStr:idStr) mains = do
+    addRow [packageStr, idStr] mains = do
         pkgname <- parseText "package name" packageStr
-        ids <- mapM (parseText "user id") idStr
-        return (Map.insert pkgname (UserIdSet.fromList ids) mains)
-    fromRecord x _ = fail $ "Invalid package maintainer record: " ++ show x
+        uid     <- parseText "user id" idStr
+        return (Map.insertWith (\_ -> UserIdSet.insert uid) pkgname (UserIdSet.fromList [uid]) mains)
+    addRow row _ = badRow maintainersTable row
 
 maintToExport :: Map PackageName UserIdSet -> BackupEntry
-maintToExport pkgmap = csvToBackup ["maintainers.csv"] (maintToCSV assocUsers)
-  where assocUsers = map (\(name, uidset) -> (name, UserIdSet.toList uidset))
-                   $ Map.toList pkgmap
-
-maintToCSV :: [(PackageName, [UserId])] -> CSV
-maintToCSV users = [showVersion pkgCSVVer]:pkgCSVKey:
-    map (\(name, ids) -> display name:map display ids) users
-  where
-    pkgCSVKey = ["package", "maintainers"]
-    pkgCSVVer = Version [0,1] ["unstable"]
+maintToExport pkgmap = tableToBackup maintainersTable
+    [ [BS8.pack (display name), BS8.pack (display uid)]
+    | (name, uids) <- Map.toList pkgmap
+    , uid <- UserIdSet.toList uids ]

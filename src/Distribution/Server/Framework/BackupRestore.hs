@@ -13,7 +13,19 @@ module Distribution.Server.Framework.BackupRestore (
     restoreServerBackup,
     importBlank,
 
+    -- * Tables, as CSV files that PostgreSQL can load
+    Table(..),
+    tableToBackup,
+    restoreTables, restoreTablesEntry,
+    mapFinalize,
+    badRow,
+    textField, stringField,
+    fieldText, fieldString,
+    byteaField, parseBytea,
+    nullable, parseNullable,
+
     importCSV,
+    CSV, Record,
     parseText,
     parseRead,
     parseUTCTime, formatUTCTime,
@@ -21,6 +33,8 @@ module Distribution.Server.Framework.BackupRestore (
     parseBlobId,
     parseSHA,
     parseMD5,
+    toPgArray,
+    parsePgArray,
 
     equalTarBall,
 
@@ -61,13 +75,18 @@ import Data.Typeable (typeOf)
 
 import Distribution.Parsec (Parsec(..))
 import Distribution.Server.Util.Merge
-import Distribution.Server.Util.Parse (unpackUTF8)
 import Data.ByteString.Lazy (ByteString)
 import qualified Data.ByteString.Lazy as BS (readFile)
+import qualified Data.ByteString.Char8 as BS8
+import qualified Data.ByteString.Base16 as Base16
+import qualified Data.Csv as Csv
+import qualified Data.Text as Text
+import qualified Data.Text.Encoding as Text
+import qualified Data.Text.Encoding.Error as Text
+import qualified Data.Vector as Vector
 import qualified Data.Map as Map
 import System.FilePath ((</>), takeDirectory, splitDirectories)
 import System.Directory (doesFileExist, doesDirectoryExist)
-import Text.CSV hiding (csv)
 import Distribution.Text
 import Data.Map (Map)
 import Data.Version (Version)
@@ -146,68 +165,187 @@ instance Semigroup AbstractRestoreBackup where
 concatM :: (Monad m) => [a -> m a] -> (a -> m a)
 concatM fs = foldr (>=>) return fs
 
-importCSV :: (Monad m, MonadFail m) => FilePath -> ByteString -> m CSV
-importCSV filename inp = case parseCSV filename (unpackUTF8 inp) of
-    Left err  -> fail (show err)
-    Right csv -> return (chopLastRecord csv)
-  where
-    -- | Chops off the last entry if it's null.
-    -- I'm not sure why parseCSV does this, but it's
-    -- irritating.
-    chopLastRecord [] = []
-    chopLastRecord ([""]:[]) = []
-    chopLastRecord (x:xs) = x : chopLastRecord xs
+-- | Transitional type aliases. Callers should migrate to typed
+-- cassava records ('Csv.ToRecord' / 'Csv.FromRecord').
+type CSV    = [[BS8.ByteString]]
+type Record = [BS8.ByteString]
 
-parseRead :: forall a m. (Read a, Monad m, MonadFail m, Typeable a) => String -> String -> m a
-parseRead label str = case readConsume reads str of
+-- | A table of @datafiles/schema.sql@, with the columns we export.
+--
+-- Its export is the file @<table>.csv@, whose first row names the columns. It
+-- can be loaded into the table exactly as it is, which is what
+-- @datafiles/import-backup.sh@ does, and restoring a backup reads that same
+-- file. So the names and the values' formats must be what PostgreSQL expects.
+data Table = Table {
+    tableName    :: String
+  , tableColumns :: [BS8.ByteString]
+  }
+
+tableToBackup :: Table -> [Record] -> BackupEntry
+tableToBackup table rows =
+    BackupByteString [tableName table ++ ".csv"] (Csv.encode (tableColumns table : rows))
+
+-- | Restore some state from its tables, given how to add one row of each.
+restoreTables :: st -> [(Table, Record -> st -> Restore st)] -> RestoreBackup st
+restoreTables st tables = RestoreBackup {
+    restoreEntry    = \entry -> do
+      !st' <- restoreTablesEntry tables entry st
+      return (restoreTables st' tables)
+  , restoreFinalize = return st
+  }
+
+-- | Restore one entry, if it is one of the tables
+restoreTablesEntry :: [(Table, Record -> st -> Restore st)] -> BackupEntry -> st -> Restore st
+restoreTablesEntry tables entry st = case entry of
+    BackupByteString [file] bs
+      | (table, addRow) : _ <- [ t | t <- tables, tableName (fst t) ++ ".csv" == file ] -> do
+          rows <- importCSV file bs
+          case rows of
+            header : body | header == tableColumns table -> concatM (map addRow body) st
+            _ -> fail $ file ++ ": expected the columns " ++ show (tableColumns table)
+    _ -> return st
+
+-- | Finish restoring with a step that can fail
+mapFinalize :: (a -> Restore b) -> RestoreBackup a -> RestoreBackup b
+mapFinalize f RestoreBackup {..} = RestoreBackup {
+      restoreEntry    = fmap (mapFinalize f) . restoreEntry
+    , restoreFinalize = restoreFinalize >>= f
+    }
+
+badRow :: Table -> Record -> Restore a
+badRow table row = fail $ "Invalid row for " ++ tableName table ++ ": " ++ show row
+
+-- | Text goes into the CSV files as UTF-8.
+textField :: Text.Text -> BS8.ByteString
+textField = Text.encodeUtf8
+
+stringField :: String -> BS8.ByteString
+stringField = textField . Text.pack
+
+fieldText :: BS8.ByteString -> Text.Text
+fieldText = Text.decodeUtf8With Text.lenientDecode
+
+fieldString :: BS8.ByteString -> String
+fieldString = Text.unpack . fieldText
+
+-- | A @BYTEA@ value
+byteaField :: BS8.ByteString -> BS8.ByteString
+byteaField bs = BS8.pack "\\x" <> Base16.encode bs
+
+parseBytea :: MonadFail m => String -> BS8.ByteString -> m BS8.ByteString
+parseBytea label field = case Base16.decode (BS8.drop 2 field) of
+    Right bs | BS8.take 2 field == BS8.pack "\\x" -> return bs
+    _ -> fail $ "Unable to parse " ++ label
+
+-- | A value that can be @NULL@, which is written @\N@
+nullable :: (a -> BS8.ByteString) -> Maybe a -> BS8.ByteString
+nullable = maybe (BS8.pack "\\N")
+
+parseNullable :: Monad m => (BS8.ByteString -> m a) -> BS8.ByteString -> m (Maybe a)
+parseNullable p field
+  | field == BS8.pack "\\N" = return Nothing
+  | otherwise               = Just <$> p field
+
+-- | Parse CSV using cassava, returning rows as @[[ByteString]]@.
+-- This is a transitional function; callers should migrate to typed
+-- cassava decoding.
+importCSV :: (Monad m, MonadFail m) => FilePath -> ByteString -> m [[BS8.ByteString]]
+importCSV filename inp =
+    case Csv.decode Csv.NoHeader inp :: Either String (Vector.Vector (Vector.Vector BS8.ByteString)) of
+      Left err  -> fail $ "Error parsing CSV " ++ filename ++ ": " ++ err
+      Right rows -> return
+        [ Vector.toList row
+        | row <- Vector.toList rows
+        , not (isBlankRow row)
+        ]
+  where
+    isBlankRow row = Vector.length row == 1 && Vector.head row == BS8.empty
+
+parseRead :: forall a m. (Read a, Monad m, MonadFail m, Typeable a) => String -> BS8.ByteString -> m a
+parseRead label bs = case readConsume reads (BS8.unpack bs) of
     [value] -> return value
     _       -> fail $ "Unable to 'read' " ++ label ++ " "
-                   ++ show str
+                   ++ show bs
                    ++ " as type " ++ show (typeOf (undefined :: a))
 
-parseUTCTime :: (Monad m, MonadFail m, MonadError String m) => String -> String -> m UTCTime
-parseUTCTime label str =
-    case parseTimeMaybe timeFormatSpec str of
-      Nothing -> throwError $ "Unable to parse UTC timestamp " ++ label ++ ": " ++ str
+parseUTCTime :: (Monad m, MonadFail m, MonadError String m) => String -> BS8.ByteString -> m UTCTime
+parseUTCTime label bs =
+    case parseTimeMaybe timeFormatSpec (BS8.unpack bs) of
+      Nothing -> throwError $ "Unable to parse UTC timestamp " ++ label ++ ": " ++ show bs
       Just x  -> return x
 
-formatUTCTime :: UTCTime -> String
-formatUTCTime = Time.formatTime defaultTimeLocale timeFormatSpec
+formatUTCTime :: UTCTime -> BS8.ByteString
+formatUTCTime = BS8.pack . Time.formatTime defaultTimeLocale timeFormatSpec
 
 timeFormatSpec :: String
 timeFormatSpec = "%Y-%m-%d %H:%M:%S%Q %z"
 
--- Parse a string, throw an error if it's bad
-parseText :: forall a m. (Parsec a, Monad m, MonadFail m, Typeable a) => String -> String -> m a
-parseText label text = case simpleParse text of
+parseText :: forall a m. (Parsec a, Monad m, MonadFail m, Typeable a) => String -> BS8.ByteString -> m a
+parseText label bs = case simpleParse (BS8.unpack bs) of
     Nothing -> fail $ "Unable to 'simpleParse' " ++ label ++ " "
-                   ++ show text
+                   ++ show bs
                    ++ " as type " ++ show (typeOf (undefined :: a))
     Just a -> return a
 
-parseVersion :: (Monad m, MonadFail m) => String -> String -> m Version
-parseVersion label str = case readConsume (readP_to_S Version.parseVersion) str of
+parseVersion :: (Monad m, MonadFail m) => String -> BS8.ByteString -> m Version
+parseVersion label bs = case readConsume (readP_to_S Version.parseVersion) (BS8.unpack bs) of
     [value] -> return value
-    _       -> fail $ "Unable to parse " ++ label ++ " " ++ show str
+    _       -> fail $ "Unable to parse " ++ label ++ " " ++ show bs
 
-parseBlobId :: (Monad m, MonadFail m) => String -> String -> m BlobId
-parseBlobId label str = case Blob.readBlobId str of
+parseBlobId :: (Monad m, MonadFail m) => String -> BS8.ByteString -> m BlobId
+parseBlobId label bs = case Blob.readBlobId (stripByteaHex (BS8.unpack bs)) of
     Right blobId -> return blobId
-    Left  err    -> fail $ "Unable to parse " ++ label ++ show str ++ ": " ++ err
+    Left  err    -> fail $ "Unable to parse " ++ label ++ show bs ++ ": " ++ err
 
-parseSHA :: (Monad m, MonadFail m) => String -> String -> m SHA256Digest
-parseSHA label str = case readDigest str of
+parseSHA :: (Monad m, MonadFail m) => String -> BS8.ByteString -> m SHA256Digest
+parseSHA label bs = case readDigest (stripByteaHex (BS8.unpack bs)) of
     Right digest -> return digest
-    Left  err    -> fail $ "Unable to parse " ++ label ++ show str ++ ": " ++ err
+    Left  err    -> fail $ "Unable to parse " ++ label ++ show bs ++ ": " ++ err
 
-parseMD5 :: (Monad m, MonadFail m) => String -> String -> m MD5Digest
-parseMD5 label str = case readDigest str of
+parseMD5 :: (Monad m, MonadFail m) => String -> BS8.ByteString -> m MD5Digest
+parseMD5 label bs = case readDigest (stripByteaHex (BS8.unpack bs)) of
     Right digest -> return digest
-    Left  err    -> fail $ "Unable to parse " ++ label ++ show str ++ ": " ++ err
+    Left  err    -> fail $ "Unable to parse " ++ label ++ show bs ++ ": " ++ err
+
+-- | Strip the @\\x@ prefix used by PostgreSQL BYTEA hex format.
+stripByteaHex :: String -> String
+stripByteaHex ('\\':'x':rest) = rest
+stripByteaHex s               = s
 
 -- | Variation on 'read' that only returns matches that consume entire input.
 readConsume :: ReadS a -> String -> [a]
 readConsume p = map fst . filter (null . snd) . p
+
+-- | Serialize a list of 'ByteString's as a PostgreSQL array literal,
+-- e.g. @{"foo","bar,baz"}@, with backslash escaping.
+toPgArray :: [BS8.ByteString] -> BS8.ByteString
+toPgArray xs = BS8.concat
+  [ BS8.singleton '{'
+  , BS8.intercalate (BS8.singleton ',') (map pgQuote xs)
+  , BS8.singleton '}'
+  ]
+  where
+    pgQuote s = BS8.concat [BS8.singleton '"', BS8.concatMap esc s, BS8.singleton '"']
+    esc '"'  = BS8.pack "\\\""
+    esc '\\' = BS8.pack "\\\\"
+    esc c    = BS8.singleton c
+
+-- | Parse a PostgreSQL array literal back to a list of 'ByteString's.
+parsePgArray :: BS8.ByteString -> [BS8.ByteString]
+parsePgArray bs = case BS8.unpack bs of
+    "{}" -> []
+    '{':rest -> go rest
+    _ -> []
+  where
+    go ('"':xs) = let (el, after) = parseQuoted xs in BS8.pack el : cont after
+    go xs       = let (el, after) = break (\c -> c == ',' || c == '}') xs
+                   in BS8.pack el : cont after
+    cont (',':xs) = go xs
+    cont _        = []
+    parseQuoted ('\\':c:cs) = let (r, a) = parseQuoted cs in (c:r, a)
+    parseQuoted ('"':cs)    = ([], cs)
+    parseQuoted (c:cs)      = let (r, a) = parseQuoted cs in (c:r, a)
+    parseQuoted []          = ([], [])
 
 {-------------------------------------------------------------------------------
   Restore Monad

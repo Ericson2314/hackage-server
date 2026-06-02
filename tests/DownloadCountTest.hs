@@ -1,12 +1,14 @@
 module Main where
 
-import Control.Monad (forM_, unless)
+import Control.Monad (foldM, forM_, unless)
 import Data.Acid (AcidState, query, update)
 import Data.Acid.Memory (openMemoryState)
 import qualified Data.Map.Strict as Map
 import Data.Time.Calendar (fromGregorian)
 import Distribution.Package (PackageIdentifier (..), mkPackageName)
+import Distribution.Server.Features.DownloadCount.Backup (onDiskBackup, onDiskRestore)
 import Distribution.Server.Features.DownloadCount.State
+import Distribution.Server.Framework.BackupRestore (RestoreBackup (..), runRestore)
 import Distribution.Server.Util.CountingMap (cmEmpty, cmFind, cmInsert, cmToList, cmTotal)
 import Distribution.Version (mkVersion)
 import System.Directory (getTemporaryDirectory, removePathForcibly)
@@ -136,6 +138,12 @@ checkIncrementalWrite = do
         ++ "\nversus\n"
         ++ show (cmToList history')
   removePathForcibly dir
+
+  -- The backup must keep the history
+  restored <- runRestore (error "no blobs in the download history")
+    (foldM restoreEntry onDiskRestore (onDiskBackup history') >>= restoreFinalize)
+  unless (fmap cmToList restored == Right (cmToList history')) $
+    die $ "Restoring the history from a backup does not match: " ++ show (fmap cmToList restored)
   where
     statsFor day pkgids =
       InMemStats day (foldr (`cmInsert` 1) cmEmpty pkgids)

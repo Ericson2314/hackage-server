@@ -76,7 +76,7 @@ adminsStateComponent stateDir = do
     , stateHandle  = st
     , getState     = query st Acid.GetHackageAdmins
     , putState     = update st . Acid.ReplaceHackageAdmins . Acid.adminList
-    , backupState  = \_ (Acid.HackageAdmins admins) -> [csvToBackup ["admins.csv"] (groupToCSV admins)]
-    , restoreState = Acid.HackageAdmins <$> groupBackup ["admins.csv"]
+    , backupState  = \_ (Acid.HackageAdmins admins) -> [groupToBackup "admins" admins]
+    , restoreState = Acid.HackageAdmins <$> groupBackup "admins"
     , resetState   = adminsStateComponent
     }

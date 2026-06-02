@@ -61,8 +61,7 @@ userDetailsStateComponent stateDir = do
     , stateHandle  = st
     , getState     = query st GetUserDetailsTable
     , putState     = update st . ReplaceUserDetailsTable
-    , backupState  = \backuptype users ->
-        [csvToBackup ["users.csv"] (userDetailsToCSV backuptype users)]
+    , backupState  = userDetailsToExport
     , restoreState = userDetailsBackup
     , resetState   = userDetailsStateComponent
     }

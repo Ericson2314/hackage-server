@@ -17,7 +17,7 @@ import Distribution.Server.Users.State
   , initialMirrorClients
   , mirrorClients
   )
-import Distribution.Server.Users.Backup (groupBackup, groupToCSV)
+import Distribution.Server.Users.Backup (groupBackup, groupToBackup)
 
 acidStore :: FilePath -> IO Backend
 acidStore stateDir = do
@@ -39,7 +39,7 @@ mirrorersStateComponent stateDir = do
     , stateHandle  = st
     , getState     = query st GetMirrorClients
     , putState     = update st . ReplaceMirrorClients . mirrorClients
-    , backupState  = \_ (MirrorClients clients) -> [csvToBackup ["clients.csv"] $ groupToCSV clients]
-    , restoreState = MirrorClients <$> groupBackup ["clients.csv"]
+    , backupState  = \_ (MirrorClients clients) -> [groupToBackup "mirror_clients" clients]
+    , restoreState = MirrorClients <$> groupBackup "mirror_clients"
     , resetState   = mirrorersStateComponent
     }

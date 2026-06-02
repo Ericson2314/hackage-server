@@ -9,9 +9,9 @@
 module Distribution.Server.Features.UserNotify (
     UserNotifyFeature(..),
     getUserNotificationsOnRelease,
-    importNotifyPref,
+    userNotifyBackup,
     initUserNotifyFeature,
-    notifyDataToCSV,
+    notifyDataToExport,
 
     -- * getNotificationEmails
     getNotificationEmails,

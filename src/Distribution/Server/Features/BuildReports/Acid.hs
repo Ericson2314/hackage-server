@@ -52,7 +52,7 @@ reportsStateComponent name stateDir = do
     , stateHandle  = st
     , getState     = query st State.GetBuildReports
     , putState     = update st . State.ReplaceBuildReports
-    , backupState  = \_ -> dumpBackup
-    , restoreState = restoreBackup
+    , backupState  = \_ -> dumpBackup name
+    , restoreState = restoreBackup name
     , resetState   = reportsStateComponent name
     }

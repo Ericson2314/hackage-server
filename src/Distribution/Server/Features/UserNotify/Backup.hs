@@ -1,49 +1,34 @@
+{-# LANGUAGE OverloadedStrings #-}
 module Distribution.Server.Features.UserNotify.Backup where
 
 import qualified Distribution.Server.Features.UserNotify.Acid as Acid
 import Distribution.Server.Features.UserNotify.Types (NotifyPref(..))
 import Prelude
 
-import Distribution.Server.Users.Types (UserId)
-
-import Distribution.Server.Framework.BackupDump
 import Distribution.Server.Framework.BackupRestore
 
 import qualified Data.Map as Map
 
 import Data.Time.Clock.POSIX (posixSecondsToUTCTime)
 import Distribution.Text (display)
-import Text.CSV (CSV, Record)
+import qualified Data.ByteString.Char8 as BS8
 
-
-
-----------------------------
--- Data backup and restore
---
+notifyPrefsTable, notifyMetaTable :: Table
+notifyPrefsTable = Table "user_notify_prefs"
+    [ "user_id", "opt_out", "revision_range", "upload", "maintainer_group"
+    , "doc_builder_report", "pending_tags"
+    , "dependency_for_maintained", "dependency_trigger_bounds" ]
+-- The last time notifications were sent. Without it we would notify users
+-- about everything that ever happened.
+notifyMetaTable = Table "user_notify_meta" ["last_time"]
 
 userNotifyBackup :: RestoreBackup Acid.NotifyData
-userNotifyBackup = go []
+userNotifyBackup = restoreTables (Acid.NotifyData (Map.empty, posixSecondsToUTCTime 0))
+    [ (notifyPrefsTable, addPref)
+    , (notifyMetaTable, setLastTime)
+    ]
   where
-   go :: [(UserId, NotifyPref)] -> RestoreBackup Acid.NotifyData
-   go st =
-     RestoreBackup {
-       restoreEntry = \entry -> case entry of
-         BackupByteString ["notifydata.csv"] bs -> do
-           csv <- importCSV "notifydata.csv" bs
-           prefs <- importNotifyPref csv
-           return (go (prefs ++ st))
-
-         _ -> return (go st)
-
-     , restoreFinalize =
-        return (Acid.NotifyData (Map.fromList st, posixSecondsToUTCTime 0)) -- unixstart time
-     }
-
-importNotifyPref :: CSV -> Restore [(UserId, NotifyPref)]
-importNotifyPref = sequence . map fromRecord . drop 2
-  where
-    fromRecord :: Record -> Restore (UserId, NotifyPref)
-    fromRecord [uid,o,rr,ul,g,db,t,dep1,dep2] = do
+    addPref [uid,o,rr,ul,g,db,t,dep1,dep2] (Acid.NotifyData (prefs, lastTime)) = do
         puid <- parseText "user id" uid
         po <- parseRead "notify opt out" o
         prr <- parseRead "notify revsion" rr
@@ -53,22 +38,27 @@ importNotifyPref = sequence . map fromRecord . drop 2
         pt <- parseRead "notify pending tags" t
         pdep1 <- parseRead "notify dependency for maintained" dep1
         pdep2 <- parseRead "notify dependency trigger bounds" dep2
-        return (puid, NotifyPref po prr pul pg pd pt pdep1 pdep2)
-    fromRecord x = fail $ "Error processing notify record: " ++ show x
+        return $ Acid.NotifyData (Map.insert puid (NotifyPref po prr pul pg pd pt pdep1 pdep2) prefs, lastTime)
+    addPref row _ = badRow notifyPrefsTable row
 
-notifyDataToCSV :: BackupType -> Acid.NotifyData -> CSV
-notifyDataToCSV _backuptype (Acid.NotifyData (tbl,_))
-    = ["0.1"]
-    : [ "uid","freq","revisionrange","upload","group","pending_tags","dep_for_maintained","dep_trigger_bounds"]
-    : flip map (Map.toList tbl) (\(uid,np) ->
-        [ display uid
-        , show (notifyOptOut np)
-        , show (notifyRevisionRange np)
-        , show (notifyUpload np)
-        , show (notifyMaintainerGroup np)
-        , show (notifyDocBuilderReport np)
-        , show (notifyPendingTags np)
-        , show (notifyDependencyForMaintained np)
-        , show (notifyDependencyTriggerBounds np)
-        ]
-      )
+    setLastTime [timeStr] (Acid.NotifyData (prefs, _)) = do
+        lastTime <- parseUTCTime "last notification time" timeStr
+        return $ Acid.NotifyData (prefs, lastTime)
+    setLastTime row _ = badRow notifyMetaTable row
+
+notifyDataToExport :: Acid.NotifyData -> [BackupEntry]
+notifyDataToExport (Acid.NotifyData (tbl, lastTime)) =
+    [ tableToBackup notifyPrefsTable
+        [ [ BS8.pack (display uid)
+          , BS8.pack (show (notifyOptOut np))
+          , BS8.pack (show (notifyRevisionRange np))
+          , BS8.pack (show (notifyUpload np))
+          , BS8.pack (show (notifyMaintainerGroup np))
+          , BS8.pack (show (notifyDocBuilderReport np))
+          , BS8.pack (show (notifyPendingTags np))
+          , BS8.pack (show (notifyDependencyForMaintained np))
+          , BS8.pack (show (notifyDependencyTriggerBounds np))
+          ]
+        | (uid, np) <- Map.toList tbl ]
+    , tableToBackup notifyMetaTable [[formatUTCTime lastTime]]
+    ]

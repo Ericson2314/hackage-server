@@ -52,10 +52,7 @@ tagsStateComponent stateDir = do
     , stateHandle  = st
     , getState     = query st State.GetPackageTags
     , putState     = update st . State.ReplacePackageTags
-    , backupState  = \_ pkgTags ->
-        [ csvToBackup ["tags.csv"] $ tagsToCSV pkgTags
-        , csvToBackup ["reviews.csv"] $ reviewTagsToCSV pkgTags
-        ]
+    , backupState  = \_ -> tagsToExport
     , restoreState = tagsBackup
     , resetState   = tagsStateComponent
     }
@@ -68,7 +65,7 @@ tagsAliasComponent stateDir = do
     , stateHandle  = st
     , getState     = query st State.GetTagAliasesState
     , putState     = update st . State.AddTagAliasesState
-    , backupState  = \_ aliases -> [csvToBackup ["tagAliases.csv"] $ aliasToCSV aliases]
+    , backupState  = \_ -> aliasToExport
     , restoreState = aliasBackup
     , resetState   = tagsAliasComponent
     }

@@ -1,3 +1,4 @@
+{-# LANGUAGE OverloadedStrings #-}
 module Distribution.Server.Features.Documentation.Acid
   ( acidStore
   ) where
@@ -6,10 +7,11 @@ import qualified Distribution.Server.Features.Documentation.State as State
 import qualified Distribution.Server.Features.Documentation.Store as Store
 import Distribution.Server.Framework
 import Distribution.Server.Framework.BackupRestore
-import Distribution.Server.Framework.BlobStorage (BlobId)
+import Distribution.Server.Framework.BlobStorage (blobMd5)
 
-import Distribution.Package (PackageId)
-import Distribution.Text (display, simpleParse)
+import Distribution.Package (PackageIdentifier(..))
+import Distribution.Text (display)
+import qualified Data.ByteString.Char8 as BS8
 import qualified Data.Map as Map
 
 acidStore :: String -> FilePath -> IO Store.Backend
@@ -34,27 +36,32 @@ documentationStateComponent name stateDir = do
     , stateHandle  = st
     , getState     = query st State.GetDocumentation
     , putState     = update st . State.ReplaceDocumentation
-    , backupState  = \_ -> dumpBackup
-    , restoreState = updateDocumentation (State.Documentation Map.empty)
+    , backupState  = \_ -> documentationToExport (documentationTable name)
+    , restoreState = documentationRestore (documentationTable name)
     , resetState   = documentationStateComponent name
     }
+
+-- | Documentation of candidates is kept apart from that of published packages.
+documentationTable :: String -> Table
+documentationTable name = Table table ["pkg_name", "pkg_version", "blob_id"]
   where
-    dumpBackup doc =
-        let exportFunc (pkgid, blob) = BackupBlob [display pkgid, "documentation.tar"] blob
-        in map exportFunc . Map.toList $ State.documentation doc
+    table | name == "documentation-candidates" = "candidate_documentation"
+          | otherwise                          = "documentation"
 
-    updateDocumentation :: State.Documentation -> RestoreBackup State.Documentation
-    updateDocumentation docs = RestoreBackup {
-        restoreEntry = \entry ->
-          case entry of
-            BackupBlob [str, "documentation.tar"] blobId | Just pkgId <- simpleParse str -> do
-              docs' <- importDocumentation pkgId blobId docs
-              return (updateDocumentation docs')
-            _ ->
-              return (updateDocumentation docs)
-      , restoreFinalize = return docs
-      }
+documentationToExport :: Table -> State.Documentation -> [BackupEntry]
+documentationToExport table (State.Documentation docs) =
+    tableToBackup table
+      [ [BS8.pack (display (pkgName pkgid)), BS8.pack (display (pkgVersion pkgid)), BS8.pack (blobMd5 blob)]
+      | (pkgid, blob) <- Map.toList docs ]
+    -- the table only has the blobs' ids, so include the blobs too
+  : [ BackupBlob [display pkgid, "documentation.tar"] blob | (pkgid, blob) <- Map.toList docs ]
 
-    importDocumentation :: PackageId -> BlobId -> State.Documentation -> Restore State.Documentation
-    importDocumentation pkgId blobId (State.Documentation docs) =
-      return (State.Documentation (Map.insert pkgId blobId docs))
+documentationRestore :: Table -> RestoreBackup State.Documentation
+documentationRestore table = State.Documentation <$> restoreTables Map.empty [(table, addRow)]
+  where
+    addRow [nameStr, versionStr, blobStr] docs = do
+      name    <- parseText "package name" nameStr
+      version <- parseText "package version" versionStr
+      blob    <- parseBlobId "blob id" blobStr
+      return (Map.insert (PackageIdentifier name version) blob docs)
+    addRow row _ = badRow table row

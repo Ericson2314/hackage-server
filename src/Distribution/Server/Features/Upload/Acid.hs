@@ -45,8 +45,8 @@ trusteesStateComponent stateDir = do
     , stateHandle  = st
     , getState     = query st Acid.GetHackageTrustees
     , putState     = update st . Acid.ReplaceHackageTrustees . Acid.trusteeList
-    , backupState  = \_ (Acid.HackageTrustees trustees) -> [csvToBackup ["trustees.csv"] $ groupToCSV trustees]
-    , restoreState = Acid.HackageTrustees <$> groupBackup ["trustees.csv"]
+    , backupState  = \_ (Acid.HackageTrustees trustees) -> [groupToBackup "trustees" trustees]
+    , restoreState = Acid.HackageTrustees <$> groupBackup "trustees"
     , resetState   = trusteesStateComponent
     }
 
@@ -58,8 +58,8 @@ uploadersStateComponent stateDir = do
     , stateHandle  = st
     , getState     = query st Acid.GetHackageUploaders
     , putState     = update st . Acid.ReplaceHackageUploaders . Acid.uploaderList
-    , backupState  = \_ (Acid.HackageUploaders uploaders) -> [csvToBackup ["uploaders.csv"] $ groupToCSV uploaders]
-    , restoreState = Acid.HackageUploaders <$> groupBackup ["uploaders.csv"]
+    , backupState  = \_ (Acid.HackageUploaders uploaders) -> [groupToBackup "uploaders" uploaders]
+    , restoreState = Acid.HackageUploaders <$> groupBackup "uploaders"
     , resetState   = uploadersStateComponent
     }
 

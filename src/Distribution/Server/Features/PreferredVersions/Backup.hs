@@ -1,117 +1,66 @@
-{-# LANGUAGE RecordWildCards, ViewPatterns #-}
+{-# LANGUAGE OverloadedStrings #-}
 module Distribution.Server.Features.PreferredVersions.Backup
   ( restorePreferredVersions
   , backupPreferredVersions
   ) where
 
 import Distribution.Server.Framework.BackupRestore
-import Distribution.Server.Framework.BackupDump
 import Distribution.Server.Features.PreferredVersions.State
-import Distribution.Server.Features.PreferredVersions.Types (sumRange)
-import Data.Version (Version(..), showVersion)
-import Distribution.Text (display, simpleParse)
-import Distribution.Package (PackageName)
-import Distribution.Parsec (Parsec(..))
-import Distribution.Version (VersionRange)
+import Distribution.Text (display)
+import qualified Data.ByteString.Char8 as BS8
 import qualified Data.Map as Map
-import Text.CSV (CSV, Record)
-import Control.Monad (guard)
 
-{-------------------------------------------------------------------------------
-  Restore backup
--------------------------------------------------------------------------------}
+deprecatedVersionsTable, packageDeprecationsTable, deprecatedPackagesTable, metaTable :: Table
+deprecatedVersionsTable  = Table "deprecated_versions" ["pkg_name", "version"]
+packageDeprecationsTable = Table "package_deprecations" ["pkg_name"]
+deprecatedPackagesTable  = Table "deprecated_packages" ["pkg_name", "replacement"]
+metaTable                = Table "preferred_versions_meta" ["migrated_ephemeral_prefs"]
 
 restorePreferredVersions :: RestoreBackup PreferredVersions
-restorePreferredVersions =
-  updatePreferredVersions (initialPreferredVersions True)
+restorePreferredVersions = restoreTables (initialPreferredVersions True)
+    [ (deprecatedVersionsTable, addDeprecatedVersion)
+    , (packageDeprecationsTable, addDeprecation)
+    , (deprecatedPackagesTable, addReplacement)
+    , (metaTable, setMeta)
+    ]
+  where
+    addDeprecatedVersion [pkgStr, versionStr] st = do
+      pkg     <- parseText "package name" pkgStr
+      version <- parseText "version" versionStr
+      let info = Map.findWithDefault emptyStoredPreferredInfo pkg (preferredMap st)
+          info' = info { deprecatedVersions = deprecatedVersions info ++ [version] }
+      return st { preferredMap = Map.insert pkg info' (preferredMap st) }
+    addDeprecatedVersion row _ = badRow deprecatedVersionsTable row
 
-updatePreferredVersions :: PreferredVersions -> RestoreBackup PreferredVersions
-updatePreferredVersions st = RestoreBackup {
-    restoreEntry    = \entry -> updatePreferredVersions <$> importEntry st entry
-  , restoreFinalize = return st
-  }
+    addDeprecation [pkgStr] st = do
+      pkg <- parseText "package name" pkgStr
+      return st { deprecatedMap = Map.insertWith (++) pkg [] (deprecatedMap st) }
+    addDeprecation row _ = badRow packageDeprecationsTable row
 
-importEntry :: PreferredVersions -> BackupEntry -> Restore PreferredVersions
-importEntry st (BackupByteString ["package", pkgstr, "preferred.csv"] bs) = do
-  pkg <- parsePackageName pkgstr
-  csv <- importCSV "preferred.csv" bs
-  importPreferredCSV st pkg csv
-importEntry st (BackupByteString ["package", pkgstr, "deprecated.csv"] bs) = do
-  pkg <- parsePackageName pkgstr
-  csv <- importCSV "deprecated.csv" bs
-  importDeprecatedCSV st pkg csv
-importEntry st _ = return st
+    addReplacement [pkgStr, replacementStr] st = do
+      pkg         <- parseText "package name" pkgStr
+      replacement <- parseText "package name" replacementStr
+      return st { deprecatedMap = Map.insertWith (flip (++)) pkg [replacement] (deprecatedMap st) }
+    addReplacement row _ = badRow deprecatedPackagesTable row
 
-importPreferredCSV :: PreferredVersions
-                   -> PackageName
-                   -> CSV
-                   -> Restore PreferredVersions
-importPreferredCSV st pkg ( _version
-                          : (match "preferredRanges"    -> Just ranges)
-                          : (match "deprecatedVersions" -> Just deprecated)
-                          : (optionalSumRange           -> _)
-                          ) = do
-  let info = StoredPreferredInfo { unused_preferredRanges    = ranges
-                                 , deprecatedVersions = deprecated
-                                 , unused_sumRange    = Nothing
-                                 }
-  return st { preferredMap = Map.insert pkg info (preferredMap st) }
-importPreferredCSV _ _ _ = fail "Failed to read preferred.csv"
+    setMeta [migratedStr] st = do
+      migrated <- parseRead "migrated_ephemeral_prefs" migratedStr
+      return st { migratedEphemeralPrefs = migrated }
+    setMeta row _ = badRow metaTable row
 
-importDeprecatedCSV :: PreferredVersions
-                    -> PackageName
-                    -> CSV
-                    -> Restore PreferredVersions
-importDeprecatedCSV st pkg [ _version
-                           , match "deprecatedFor" -> Just deprecatedFor
-                           ] =
-  return st { deprecatedMap = Map.insert pkg deprecatedFor (deprecatedMap st) }
-importDeprecatedCSV _ _ _ = fail "Failed to read deprecated.csv"
-
-match :: Parsec a => String -> Record -> Maybe [a]
-match header (header' : xs) = guard (header == header') >> mapM simpleParse xs
-match _ _ = Nothing
-
--- Outer maybe is Nothing on a parsing error; the inner maybe is because
--- the version range is optional
-optionalSumRange :: CSV -> Maybe (Maybe VersionRange)
-optionalSumRange [] = Just Nothing
-optionalSumRange [["sumRange", simpleParse -> Just range]] = Just (Just range)
-optionalSumRange _ = Nothing
-
-parsePackageName :: String -> Restore PackageName
-parsePackageName (simpleParse -> Just name) = return name
-parsePackageName str = fail $ "Could not parse package name '" ++ str ++ "'"
-
-{-------------------------------------------------------------------------------
-  Create backup
--------------------------------------------------------------------------------}
-
+-- | This leaves out the preferred version ranges, which nothing uses any more.
 backupPreferredVersions :: PreferredVersions -> [BackupEntry]
-backupPreferredVersions (PreferredVersions preferredMap deprecatedMap _) =
-     map backupPreferredInfo (Map.toList preferredMap)
-  ++ map backupDeprecated (Map.toList deprecatedMap)
-
-backupPreferredInfo :: (PackageName, StoredPreferredInfo) -> BackupEntry
-backupPreferredInfo (name, prefinfo@StoredPreferredInfo {..}) =
-    csvToBackup (pkgPath name "preferred.csv") $ [
-        [showVersion versionCSV]
-      , "preferredRanges" : map display unused_preferredRanges
-      , "deprecatedVersions" : map display deprecatedVersions
-      ] ++ case sumRange (fromStoredPreferredInfo prefinfo) of
-             Nothing           -> []
-             Just versionRange -> [["sumRange", display versionRange]]
-  where
-    versionCSV = Version [0,1] ["unstable"]
-
-backupDeprecated :: (PackageName, [PackageName]) -> BackupEntry
-backupDeprecated (name, deprecatedFor) =
-    csvToBackup (pkgPath name "deprecated.csv") [
-        [showVersion versionCSV]
-      , "deprecatedFor" : map display deprecatedFor
-      ]
-  where
-    versionCSV = Version [0,1] ["unstable"]
-
-pkgPath :: PackageName -> String -> [String]
-pkgPath pkgname file = ["package", display pkgname, file]
+backupPreferredVersions st =
+    [ tableToBackup deprecatedVersionsTable
+        [ [BS8.pack (display pkg), BS8.pack (display version)]
+        | (pkg, info) <- Map.toList (preferredMap st)
+        , version <- deprecatedVersions info ]
+    , tableToBackup packageDeprecationsTable
+        [ [BS8.pack (display pkg)] | pkg <- Map.keys (deprecatedMap st) ]
+    , tableToBackup deprecatedPackagesTable
+        [ [BS8.pack (display pkg), BS8.pack (display replacement)]
+        | (pkg, replacements) <- Map.toList (deprecatedMap st)
+        , replacement <- replacements ]
+    , tableToBackup metaTable
+        [ [BS8.pack (show (migratedEphemeralPrefs st))] ]
+    ]

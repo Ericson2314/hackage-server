@@ -1,10 +1,13 @@
-{-# LANGUAGE PatternGuards   #-}
-{-# LANGUAGE RecordWildCards #-}
+{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE PatternGuards     #-}
+{-# LANGUAGE RecordWildCards   #-}
 module Distribution.Server.Features.Core.Backup (
     packagesBackup,
     indexToAllVersions,
-    infoToAllEntries,
-    pkgPath,
+    PackageTables(..),
+    publishedTables,
+    candidateTables,
+    packagesToExport,
     PartialIndex(..),
     PartialPkg,
     partialToFullPkg,
@@ -17,7 +20,7 @@ import Distribution.Server.Packages.Index
 
 import Distribution.Server.Packages.Types
 import Distribution.Server.Framework.BackupRestore
-import Distribution.Server.Framework.BackupDump
+import Distribution.Server.Framework.BackupDump (blobToBackup)
 import Distribution.Server.Framework.BlobStorage (BlobId, blobMd5)
 import Distribution.Server.Users.Types (UserName(..))
 import Distribution.Server.Features.Security.SHA256
@@ -27,10 +30,7 @@ import Distribution.Package
 import Distribution.PackageDescription.Parsec (parseGenericPackageDescription, runParseResult)
 import Distribution.Parsec (showPError)
 import Distribution.Text
-import Data.Version (Version(..), showVersion)
-import Text.CSV
 
-import Control.Arrow (first)
 import Data.Map (Map)
 import qualified Data.Map as Map
 import qualified Data.Vector as Vec
@@ -42,6 +42,7 @@ import Data.List.NonEmpty (toList)
 import Data.Ord (comparing)
 import Control.Monad
 import qualified Distribution.Server.Util.GZip as GZip
+import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy as BS
 import qualified Data.ByteString.Lazy.Char8 as BSC
 import System.FilePath ((</>))
@@ -52,7 +53,7 @@ packagesBackup = updatePackages (PartialIndex Map.empty Nothing)
 updatePackages :: PartialIndex -> RestoreBackup PackagesState
 updatePackages accum@(PartialIndex packageMap updatelog) = RestoreBackup {
     restoreEntry = \entry -> do
-      accum' <- doPackageImport accum entry
+      accum' <- doPackageImport publishedTables accum entry >>= restoreTablesEntry [(updateLogTable, addUpdateLogRow)] entry
       return (updatePackages accum')
   , restoreFinalize = do
       results <- mapM partialToFullPkg (Map.toList packageMap)
@@ -78,48 +79,82 @@ data TarballInfo = TarballInfo {
   }
 
 pkgTarballToInfo :: PkgTarball -> TarballInfo
-pkgTarballToInfo tarball = TarballInfo {
-    infoTarGzMD5    = blobInfoId         . pkgTarballGz   $ tarball
-  , infoTarGzLength = blobInfoLength     . pkgTarballGz   $ tarball
-  , infoTarGzSHA256 = blobInfoHashSHA256 . pkgTarballGz   $ tarball
-  , infoTarMD5      =                      pkgTarballNoGz $ tarball
+pkgTarballToInfo PkgTarball{..} = TarballInfo {
+    infoTarGzMD5    = blobInfoId         pkgTarballGz
+  , infoTarGzLength = blobInfoLength     pkgTarballGz
+  , infoTarGzSHA256 = blobInfoHashSHA256 pkgTarballGz
+  , infoTarMD5      =                    pkgTarballNoGz
+  }
+pkgTarballToInfo (PkgTarball_v2_v1 _) =
+  error "pkgTarballToInfo: unmigrated PkgTarball_v2_v1 — run the server to complete migration before backup"
+
+-- | The tables for the packages' cabal files and tarballs. Candidates have
+-- their own.
+data PackageTables = PackageTables {
+    uploadsTable  :: Table
+  , tarballsTable :: Table
   }
 
-doPackageImport :: PartialIndex -> BackupEntry -> Restore PartialIndex
-doPackageImport (PartialIndex packages updatelog) entry = case entry of
-  BackupByteString fp@("package":pkgStr:rest) bs -> do
-    pkgId <- parsePackageId pkgStr
-    let partial = Map.findWithDefault emptyPartialPkg pkgId packages
-    partial' <- case rest of
-      ["uploads.csv"] -> do
-        list <- importCSV "uploads.csv" bs >>= importCabalMetadata fp
-        return $ partial { partialCabalUpload = list }
-      ["tarball.csv"] -> do
-        list <- importCSV "tarball.csv" bs >>= importTarballMetadata fp
-        return $ partial { partialTarballUpload = list }
-      [other] | Just version <- extractVersion other (packageName pkgId) ".cabal" ->
-        return $ partial { partialCabal = (version, CabalFileText $ BS.toStrict bs) : partialCabal partial }
-      _ -> return partial
-    return $! PartialIndex (Map.insert pkgId partial' packages) updatelog
+mkPackageTables :: String -> String -> PackageTables
+mkPackageTables uploads tarballs = PackageTables {
+    uploadsTable  = Table uploads
+      ["pkg_name", "pkg_version", "revision", "cabal_file", "upload_time", "upload_user_id"]
+  , tarballsTable = Table tarballs
+      [ "pkg_name", "pkg_version", "revision", "upload_time", "upload_user_id"
+      , "tarball_gz_md5", "tarball_gz_length", "tarball_gz_sha256", "tarball_md5" ]
+  }
+
+publishedTables, candidateTables :: PackageTables
+publishedTables = mkPackageTables "package_uploads" "package_tarballs"
+candidateTables = mkPackageTables "candidate_uploads" "candidate_tarballs"
+
+doPackageImport :: PackageTables -> PartialIndex -> BackupEntry -> Restore PartialIndex
+doPackageImport PackageTables{..} partialIndex entry = case entry of
   BackupBlob filename@["package",pkgStr,other] blobId -> do
     pkgId <- parsePackageId pkgStr
-    let partial = Map.findWithDefault emptyPartialPkg pkgId packages
-    partial' <- case extractVersion other pkgId ".tar.gz" of
-      Just version -> do
-        return $ partial {
+    case extractVersion other pkgId ".tar.gz" of
+      Just version ->
+        return $! alterPartial pkgId (\partial -> partial {
             partialTarball = (version, (foldr1 (</>) filename, blobId))
                            : partialTarball partial
-         }
+          }) partialIndex
       _ ->
        -- Unrecognized file. Ignore
-       return partial
-    return $! PartialIndex (Map.insert pkgId partial' packages) updatelog
-  BackupByteString ["updatelog.csv"] bs -> do
-    updatelog' <- importCSV "updatelog.csv" bs >>= importTarIndexEntries
-    return $! PartialIndex packages (Just updatelog')
+       return partialIndex
   _ ->
-    return (PartialIndex packages updatelog)
+    restoreTablesEntry [(uploadsTable, addUpload), (tarballsTable, addTarball)] entry partialIndex
   where
+    alterPartial pkgId f (PartialIndex packages updatelog) =
+      PartialIndex (Map.insert pkgId (f (Map.findWithDefault emptyPartialPkg pkgId packages)) packages) updatelog
+
+    addUpload [strName, strVer, strIndex, strCabal, strTime, strUser] index = do
+       pkgId     <- parsePkgId strName strVer
+       revision  <- parseRead    "revision"    strIndex
+       cabalFile <- parseBytea   "cabal_file"  strCabal
+       utcTime   <- parseUTCTime "upload time" strTime
+       user      <- parseText    "user id"     strUser
+       return $! alterPartial pkgId (\partial -> partial {
+           partialCabal       = (revision, CabalFileText cabalFile) : partialCabal partial
+         , partialCabalUpload = (revision, UploadInfo utcTime user) : partialCabalUpload partial
+         }) index
+    addUpload row _ = badRow uploadsTable row
+
+    addTarball [ strName, strVer, strIndex, strTime, strUser
+               , strTarGzMD5, strTarGzLen, strTarGzSHA256, strTarMD5 ] index = do
+       pkgId    <- parsePkgId strName strVer
+       revision <- parseRead    "revision"    strIndex
+       utcTime  <- parseUTCTime "upload time" strTime
+       user     <- parseText    "user id"     strUser
+       infoTarGzMD5    <- parseBlobId "tarball_gz_md5"    strTarGzMD5
+       infoTarGzLength <- parseRead   "tarball_gz_length" strTarGzLen
+       infoTarGzSHA256 <- parseSHA    "tarball_gz_sha256" strTarGzSHA256
+       infoTarMD5      <- parseBlobId "tarball_md5"       strTarMD5
+       return $! alterPartial pkgId (\partial -> partial {
+           partialTarballUpload = (revision, (UploadInfo utcTime user, Just TarballInfo{..}))
+                                : partialTarballUpload partial
+         }) index
+    addTarball row _ = badRow tarballsTable row
+
     extractVersion name text ext = case stripPrefix (display text ++ ext) name of
       Just "" -> Just 0
       Just ('-':num) -> case reads num of
@@ -127,53 +162,14 @@ doPackageImport (PartialIndex packages updatelog) entry = case entry of
           _ -> Nothing
       _ -> Nothing
 
+parsePkgId :: BS8.ByteString -> BS8.ByteString -> Restore PackageId
+parsePkgId strName strVer =
+    PackageIdentifier <$> parseText "package name" strName <*> parseText "package version" strVer
+
 parsePackageId :: String -> Restore PackageId
 parsePackageId pkgStr = case simpleParse pkgStr of
   Nothing    -> fail $ "Package directory " ++ show pkgStr ++ " isn't a valid package id"
   Just pkgId -> return pkgId
-
-importCabalMetadata :: [String] -> CSV -> Restore [(Int, UploadInfo)]
-importCabalMetadata _fp (_versionStr:_headers:body) =
-    mapM fromRecord body
-  where
-    fromRecord :: Record -> Restore (Int, UploadInfo)
-    fromRecord [strIndex, strTime, strUser] = do
-       index   <- parseRead    "index"   strIndex
-       utcTime <- parseUTCTime "time"    strTime
-       user    <- parseText    "user-id" strUser
-       return (index, UploadInfo utcTime user)
-    fromRecord x = fail $ "Error processing versions list: " ++ show x
-importCabalMetadata fp _ =
-    fail $ "Invalid cabal metadata in " ++ foldr1 (</>) fp
-
-importTarballMetadata :: [String] -> CSV -> Restore [(Int, (UploadInfo, Maybe TarballInfo))]
-importTarballMetadata _fp ([strVersion]:_headers:body) = do
-    version <- parseVersion "CSV version header" strVersion
-    if version >= Version [0,2] []
-      then mapM fromRecord_v2 body
-      else mapM fromRecord_v1 body
-  where
-    fromRecord_v2 :: Record -> Restore (Int, (UploadInfo, Maybe TarballInfo))
-    fromRecord_v2 [strIndex, strTime, strUser, strTarGzMD5, strTarGzLen, strTarGzSHA256, strTarMD5] = do
-       index   <- parseRead    "index"   strIndex
-       utcTime <- parseUTCTime "time"    strTime
-       user    <- parseText    "user-id" strUser
-       infoTarGzMD5    <- parseBlobId "tar-gz-md5"    strTarGzMD5
-       infoTarGzLength <- parseRead   "tar-gz-len"    strTarGzLen
-       infoTarGzSHA256 <- parseSHA    "tar-gz-sha256" strTarGzSHA256
-       infoTarMD5      <- parseBlobId "tar-md5"       strTarMD5
-       return (index, (UploadInfo utcTime user, Just TarballInfo{..}))
-    fromRecord_v2 x = fail $ "Error processing versions list: " ++ show x
-
-    fromRecord_v1 :: Record -> Restore (Int, (UploadInfo, Maybe TarballInfo))
-    fromRecord_v1 [strIndex, strTime, strUser] = do
-       index   <- parseRead    "index"   strIndex
-       utcTime <- parseUTCTime "time"    strTime
-       user    <- parseText    "user-id" strUser
-       return (index, (UploadInfo utcTime user, Nothing))
-    fromRecord_v1 x = fail $ "Error processing versions list: " ++ show x
-importTarballMetadata fp _ =
-    fail $ "Invalid tarball metadata in " ++ foldr1 (</>) fp
 
 emptyPartialPkg :: PartialPkg
 emptyPartialPkg = PartialPkg [] [] [] []
@@ -302,86 +298,43 @@ indexToAllVersions st =
     let pkgList = PackageIndex.allPackages . packageIndex $ st
     in maybe id (\l x -> packageUpdateLogToExport l : x)
              (either (const Nothing) Just $ packageUpdateLog st) $
-       concatMap infoToAllEntries pkgList
+       packagesToExport publishedTables pkgList
 
 ---------- Converting PkgInfo to entries
-infoToAllEntries :: PkgInfo -> [BackupEntry]
-infoToAllEntries pkg =
-    let pkgId = pkgInfoId pkg
-        cabals   = cabalListToExport   pkgId (Vec.toList (pkgMetadataRevisions pkg))
-        tarballs = tarballListToExport pkgId (Vec.toList (pkgTarballRevisions pkg))
-    in cabals ++ tarballs
-
------------ Converting pieces of PkgInfo to entries
-cabalListToExport :: PackageId -> [(CabalFileText, UploadInfo)] -> [BackupEntry]
-cabalListToExport pkgId cabalInfos =
-      csvToBackup (pkgPath pkgId "uploads.csv") cabalMetadata
-    : map blobEntry (zip [0..] cabals)
+packagesToExport :: PackageTables -> [PkgInfo] -> [BackupEntry]
+packagesToExport PackageTables{..} pkgs =
+    [ tableToBackup uploadsTable
+        [ [ BS8.pack (display (packageName pkg))
+          , BS8.pack (display (packageVersion pkg))
+          , BS8.pack (show revision)
+          , byteaField (cabalFileByteString cabalFile)
+          , formatUTCTime time
+          , BS8.pack (display user) ]
+        | pkg <- pkgs
+        , (revision, (cabalFile, UploadInfo time user)) <- indexed (pkgMetadataRevisions pkg) ]
+    , tableToBackup tarballsTable
+        [ [ BS8.pack (display (packageName pkg))
+          , BS8.pack (display (packageVersion pkg))
+          , BS8.pack (show revision)
+          , formatUTCTime time
+          , BS8.pack (display user)
+          , BS8.pack ("\\x" ++ blobMd5 infoTarGzMD5)
+          , BS8.pack (show infoTarGzLength)
+          , BS8.pack ("\\x" ++ show infoTarGzSHA256)
+          , BS8.pack ("\\x" ++ blobMd5 infoTarMD5) ]
+        | pkg <- pkgs
+        , (revision, (tarball, UploadInfo time user)) <- indexed (pkgTarballRevisions pkg)
+        , let TarballInfo{..} = pkgTarballToInfo tarball ]
+    ]
+    -- the tables only have the tarballs' ids, so include the tarballs too
+ ++ [ blobToBackup ["package", display pkgId, tarballName] (blobInfoId (pkgTarballGz tarball))
+    | pkg <- pkgs
+    , let pkgId = pkgInfoId pkg
+    , (revision, (tarball, _)) <- indexed (pkgTarballRevisions pkg)
+    , let tarballName = display pkgId ++ ".tar.gz" ++ (if revision == 0 then "" else "-" ++ show revision) ]
   where
-    (cabals, infos) = unzip cabalInfos
-    cabalName = display (packageName pkgId) ++ ".cabal"
-
-    blobEntry :: (Int, CabalFileText) -> BackupEntry
-    blobEntry (0, CabalFileText bs) = BackupByteString (pkgPath pkgId cabalName) (BS.fromStrict bs)
-    blobEntry (n, CabalFileText bs) = BackupByteString (pkgPath pkgId (cabalName ++ "-" ++ show n)) (BS.fromStrict bs)
-
-    cabalMetadata :: CSV
-    cabalMetadata =
-          [showVersion versionCSVVer]
-        : versionCSVKey
-        : map metadataEntry (zip [0..] infos)
-      where
-        versionCSVVer = Version [0,1] ["unstable"]
-        versionCSVKey = ["index", "time", "user-id"]
-
-    metadataEntry :: (Int, UploadInfo) -> Record
-    metadataEntry (index, UploadInfo time user) = [
-        show (index :: Int)
-      , formatUTCTime time
-      , display user
-      ]
-
-tarballListToExport :: PackageId -> [(PkgTarball, UploadInfo)] -> [BackupEntry]
-tarballListToExport pkgId tarballInfos =
-      csvToBackup (pkgPath pkgId "tarball.csv") tarballMetadata
-    : map blobEntry (zip [0..] (map fst tarballInfos))
-  where
-    tarballName :: String
-    tarballName = display pkgId ++ ".tar.gz"
-
-    blobEntry :: (Int, PkgTarball) -> BackupEntry
-    blobEntry (0, tb) = blobToBackup (pkgPath pkgId tarballName) (blobInfoId (pkgTarballGz tb))
-    blobEntry (n, tb) = blobToBackup (pkgPath pkgId (tarballName ++ "-" ++ show n)) (blobInfoId (pkgTarballGz tb))
-
-    tarballMetadata :: CSV
-    tarballMetadata =
-          [showVersion versionCSVVer]
-        : versionCSVKey
-        : map metadataEntry (zip [0..] (map (first pkgTarballToInfo) tarballInfos))
-      where
-        -- VERSION HISTORY
-        -- version 0.1: index, time, user-id
-        -- version 0.2: index, time, user-id, tar-gz-md5, tar-gz-len, tar-gz-sha256, tar-md5
-        versionCSVVer = Version [0,2] ["unstable"]
-        versionCSVKey = [ "index"
-                        , "time"
-                        , "user-id"
-                        , "tar-gz-md5"
-                        , "tar-gz-len"
-                        , "tar-gz-sha256"
-                        , "tar-md5"
-                        ]
-
-    metadataEntry :: (Int, (TarballInfo, UploadInfo)) -> Record
-    metadataEntry (index, (TarballInfo{..}, UploadInfo time user)) = [
-        show (index :: Int)
-      , formatUTCTime time
-      , display user
-      , blobMd5 infoTarGzMD5
-      , show    infoTarGzLength
-      , show    infoTarGzSHA256
-      , blobMd5 infoTarMD5
-      ]
+    indexed :: Vec.Vector a -> [(Int, a)]
+    indexed = zip [0..] . Vec.toList
 
 pkgPath :: PackageId -> String -> [String]
 pkgPath pkgId file = ["package", display pkgId, file]
@@ -389,60 +342,64 @@ pkgPath pkgId file = ["package", display pkgId, file]
 
 ----------- Converting TarIndexEntry to and from entries
 
+updateLogTable :: Table
+updateLogTable = Table "package_update_log"
+    [ "entry_type", "pkg_name", "pkg_version", "revision"
+    , "timestamp", "user_id", "user_name", "file_path", "file_data" ]
+
 packageUpdateLogToExport :: Seq TarIndexEntry -> BackupEntry
-packageUpdateLogToExport = csvToBackup ["updatelog.csv"]
-                         . packageUpdateLogToCSV
-
-packageUpdateLogToCSV :: Seq TarIndexEntry -> CSV
-packageUpdateLogToCSV updlog =
-    [showVersion versionCSVVer] : map entryToCSV (Foldable.toList updlog)
+packageUpdateLogToExport = tableToBackup updateLogTable . map entryToRow . Foldable.toList
   where
-    versionCSVVer = Version [0,1] []
-    entryToCSV (CabalFileEntry pkgid revno time uid username) =
+    n = nullable id Nothing
+    entryToRow (CabalFileEntry pkgid revno time uid username) =
       [ "cabal"
-      , display pkgid
-      , show revno
+      , BS8.pack (display (packageName pkgid))
+      , BS8.pack (display (packageVersion pkgid))
+      , BS8.pack (show revno)
       , formatUTCTime time
-      , display uid
-      , display username
+      , BS8.pack (display uid)
+      , BS8.pack (display username)
+      , n, n
       ]
-    -- TODO: Currently ExtraEntry is used only for preferred-versions, so this
-    -- way to back them up is probably okay. If these files get more complicated
-    -- we should probably store them as separate files instead.
-    entryToCSV (ExtraEntry extrapath content time) =
+    entryToRow (ExtraEntry extrapath content time) =
       [ "extra"
-      , extrapath
+      , n, n, n
       , formatUTCTime time
-      , BSC.unpack content
+      , n, n
+      , stringField extrapath
+      , byteaField (BS.toStrict content)
       ]
-    entryToCSV (MetadataEntry pkgid revno time) =
+    entryToRow (MetadataEntry pkgid revno time) =
       [ "metadata"
-      , display pkgid
-      , show revno
+      , BS8.pack (display (packageName pkgid))
+      , BS8.pack (display (packageVersion pkgid))
+      , BS8.pack (show revno)
       , formatUTCTime time
+      , n, n, n, n
       ]
 
-importTarIndexEntries :: CSV -> Restore (Seq TarIndexEntry)
-importTarIndexEntries = fmap Seq.fromList . mapM fromRecord . drop 1
+addUpdateLogRow :: Record -> PartialIndex -> Restore PartialIndex
+addUpdateLogRow row (PartialIndex packages updatelog) = do
+    entry <- fromRow row
+    return $! PartialIndex packages (Just (maybe Seq.empty id updatelog Seq.|> entry))
   where
-    fromRecord :: Record -> Restore TarIndexEntry
-    fromRecord ["cabal", strPkgid, strRevno, strTime, strUid, username] = do
-       pkgid    <- parseText    "pkgid"     strPkgid
-       revno    <- parseRead    "revno"     strRevno
-       utcTime  <- parseUTCTime "time"      strTime
-       uid      <- parseText    "uid"       strUid
-       -- We don't use parseText for the username because this would throw
-       -- an error if the username is empty
-       return $ CabalFileEntry pkgid revno utcTime uid (UserName username)
+    fromRow :: Record -> Restore TarIndexEntry
+    fromRow ["cabal", strName, strVer, strRevno, strTime, strUid, username, _, _] = do
+       pkgid    <- parsePkgId strName strVer
+       revno    <- parseRead    "revision"  strRevno
+       utcTime  <- parseUTCTime "timestamp" strTime
+       uid      <- parseText    "user id"   strUid
+       return $ CabalFileEntry pkgid revno utcTime uid (UserName (BS8.unpack username))
 
-    fromRecord ["extra", extrapath, strTime, extracontent] = do
-       utcTime <- parseUTCTime "time" strTime
-       return $ ExtraEntry extrapath (BSC.pack extracontent) utcTime
+    fromRow ["extra", _, _, _, strTime, _, _, extrapath, extracontent] = do
+       utcTime <- parseUTCTime "timestamp" strTime
+       content <- parseBytea   "file_data" extracontent
+       return $ ExtraEntry (fieldString extrapath) (BS.fromStrict content) utcTime
 
-    fromRecord ["metadata", strPkgid, strRevno, strTime] = do
-       pkgid    <- parseText    "pkgid"     strPkgid
-       revno    <- parseRead    "revno"     strRevno
-       utcTime  <- parseUTCTime "time"      strTime
+    fromRow ["metadata", strName, strVer, strRevno, strTime, _, _, _, _] = do
+       pkgid    <- parsePkgId strName strVer
+       revno    <- parseRead    "revision"  strRevno
+       utcTime  <- parseUTCTime "timestamp" strTime
        return $ MetadataEntry pkgid revno utcTime
 
-    fromRecord x = fail $ "Error index entries list: " ++ show x
+    fromRow _ = badRow updateLogTable row

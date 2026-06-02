@@ -3,6 +3,7 @@
 {-# LANGUAGE TupleSections #-}
 module Main where
 
+import Control.Monad (foldM)
 import           Control.Monad (guard)
 import           Control.Monad.IO.Class (liftIO)
 import qualified Control.Monad.Trans.State as State
@@ -32,7 +33,7 @@ import Distribution.Server.Features.UserDetails.Types (AccountDetails(..))
 import Distribution.Server.Features.UserNotify
 import Distribution.Server.Features.UserNotify.Acid
 import Distribution.Server.Features.UserNotify.Types
-import Distribution.Server.Framework.BackupRestore (runRestore)
+import Distribution.Server.Framework.BackupRestore (RestoreBackup(..), runRestore)
 import Distribution.Server.Framework.Hook (newHook)
 import Distribution.Server.Framework.MemState (newMemStateWHNF)
 import Distribution.Server.Framework.ServerEnv (ServerEnv(..))
@@ -669,9 +670,11 @@ genUidPref = do
 prop_csvBackupRoundtrips :: Property
 prop_csvBackupRoundtrips = property $ do
   prefMap <- forAll $ Gen.map (Range.linear 0 10) genUidPref
-  let csv = notifyDataToCSV (error "unused backupType") (NotifyData (prefMap, error "unused timestamp"))
-  Right listOfMappings <- liftIO $ runRestore (error "unused blobStores") (importNotifyPref csv)
-  prefMap === Map.fromList listOfMappings
+  lastTime <- forAll genUTCTime
+  let original = NotifyData (prefMap, lastTime)
+      restoreAll = foldM restoreEntry userNotifyBackup (notifyDataToExport original) >>= restoreFinalize
+  Right restored <- liftIO $ runRestore (error "unused blobStores") restoreAll
+  original === restored
 
 hedgehogTests :: IO Bool
 hedgehogTests =

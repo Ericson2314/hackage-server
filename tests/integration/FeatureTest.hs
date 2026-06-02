@@ -12,6 +12,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 module Main (main) where
 
+import qualified Codec.Compression.GZip as GZip
 import Control.Monad
 import Data.Aeson (object, (.=), toJSON)
 import qualified Data.ByteString.Lazy.Char8 as LBS
@@ -24,6 +25,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import Test.Tasty (TestTree, defaultMain, testGroup)
 import Test.Tasty.HUnit (testCase, assertBool, (@?=))
 
+import Distribution.Server.Framework.BackupRestore (equalTarBall)
 import Util
 import HttpUtils (Authorization(..))
 import HackageClientUtils
@@ -52,9 +54,10 @@ localTest ts root workDir = do
 
     -- Init and start server, set up data
     runServerChecked root ["init", "--state-dir", workDir </> "state"]
-    withServerRunning ts workDir $ do
+    withoutMail $ withServerRunning ts workDir $ do
       setupBaseData ts
       setupFeatures ts
+      setupFullData ts
 
     -- Backup/restore round-trip (imperative — needs server lifecycle control)
     info "Making backup"
@@ -72,7 +75,8 @@ localTest ts root workDir = do
     info "Verifying after restore"
     withServerRunning ts workDir $
       defaultMain $ testGroup "FeatureTest"
-        [ testCase "backups match" $ assertBool "Backup tarballs differ" (db1 == db2)
+        [ testCase "backups match" $ 
+            equalTarBall (GZip.decompress db1) (GZip.decompress db2) @?= []
         , verifyFeatures ts
         ]
 
@@ -172,9 +176,7 @@ verifyFeatures ts = testGroup "Feature verification"
 
     , testCase "votes" $ do
         val <- getJSON ts NoAuth "/package/featurepkg/votes.json"
-        -- Votes don't survive backup/restore yet (backup is empty).
-        -- The csv-to-postgresql branch fixes this with a proper Votes.Backup module.
-        val @?= object ["packageName" .= ("featurepkg" :: String), "numVotes" .= (0 :: Int)]
+        val @?= object ["packageName" .= ("featurepkg" :: String), "numVotes" .= (1 :: Int)]
 
     , testCase "distro packages" $ do
         distroInfo <- getUrl ts NoAuth "/distro/FeatureDistro/packages"
@@ -183,9 +185,7 @@ verifyFeatures ts = testGroup "Feature verification"
 
     , testCase "analytics pixels" $ do
         val <- getJSON ts NoAuth "/package/featurepkg/analytics-pixels.json"
-        -- Analytics pixels don't survive backup/restore yet (backup is empty).
-        -- The csv-to-postgresql branch fixes this with a proper AnalyticsPixels.Backup module.
-        val @?= toJSON ([] :: [String])
+        val @?= toJSON ["https://example.com/pixel.gif" :: String]
 
     , testCase "TUF root metadata" $ do
         tufRoot <- getUrl ts NoAuth "/root.json"
@@ -201,5 +201,4 @@ verifyFeatures ts = testGroup "Feature verification"
         snap <- getUrl ts NoAuth "/snapshot.json"
         assertBool ("Bad TUF snapshot.json: " ++ take 200 snap)
           ("signatures" `isInfixOf` snap)
-
     ]

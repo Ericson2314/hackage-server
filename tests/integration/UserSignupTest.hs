@@ -19,15 +19,10 @@ module Main (main) where
 
 import Control.Concurrent (threadDelay)
 import Control.Monad
-import qualified Crypto.Hash.SHA256 as SHA256
-import qualified Data.ByteString.Base64 as Base64
-import qualified Data.ByteString.Char8 as BS8
 import qualified Data.ByteString.Lazy.Char8 as LBS
-import Data.Char (toUpper)
 import Data.List (isInfixOf)
 import Data.Maybe (mapMaybe)
 import Data.String ()
-import Data.Time.Clock (getCurrentTime)
 import Network.URI (parseURI, uriPath)
 import System.Directory (createDirectoryIfMissing, doesDirectoryExist,
                          getCurrentDirectory, getDirectoryContents,
@@ -42,6 +37,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import Util
 import HttpUtils (Authorization(..))
 import HackageClientUtils
+import TestSetup (requestSignup)
 
 
 main :: IO ()
@@ -107,22 +103,7 @@ runSignupTest ts maildir = do
            die ("Bad initial user list: " ++ show xs)
 
     do info "Registering SignupTestUser via self-registration"
-       -- Compute a valid captcha hash. The server checks:
-       --   Base64(SHA256(show timestamp ++ toUpper captcha)) == hash
-       -- We pick the captcha answer and compute the hash ourselves.
-       let captchaAnswer = "testcaptcha"
-       timestamp <- getCurrentTime
-       let hash = BS8.unpack $ Base64.encode $
-                    SHA256.hash $ BS8.pack $
-                    show timestamp ++ map toUpper captchaAnswer
-       post ts NoAuth "/users/register-request" [
-           ("username",  "SignupTestUser")
-         , ("realname",  "Signup Test User")
-         , ("email",     "testuser@localhost")
-         , ("captcha",   captchaAnswer)
-         , ("timestamp", show timestamp)
-         , ("hash",      hash)
-         ]
+       requestSignup ts "SignupTestUser" "Signup Test User" "testuser@localhost"
 
     do info "Waiting for confirmation email in maildir"
        confirmUrl <- waitForConfirmationEmail maildir 30

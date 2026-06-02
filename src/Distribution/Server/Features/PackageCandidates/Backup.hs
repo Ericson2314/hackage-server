@@ -1,16 +1,16 @@
+{-# LANGUAGE OverloadedStrings #-}
 module Distribution.Server.Features.PackageCandidates.Backup where
 
 import Distribution.Server.Framework.BackupRestore
-import Distribution.Server.Framework.BackupDump
 import Distribution.Server.Features.PackageCandidates.State
 import Distribution.Server.Features.PackageCandidates.Types
 import Distribution.Server.Features.Core.Backup as CoreBackup
 import qualified Distribution.Server.Packages.PackageIndex as PackageIndex
-import Distribution.Package (PackageId, packageId)
-import Text.CSV (CSV)
-import Data.Version (Version(Version), showVersion)
+import Distribution.Package (PackageId, PackageIdentifier(..), packageName, packageVersion)
+import Distribution.Text (display)
 import Data.Map (Map)
 import qualified Data.Map as Map
+import qualified Data.ByteString.Char8 as BS8
 
 {-------------------------------------------------------------------------------
   Restore backup
@@ -32,8 +32,8 @@ updateCandidates :: PartialIndex -> PartialCandidates -> RestoreBackup Candidate
 updateCandidates packageIndex@(PartialIndex packageMap _) candidateMap =
   RestoreBackup {
     restoreEntry = \entry -> do
-      packageIndex'   <- doPackageImport   packageIndex   entry
-      candidateMap' <- doCandidateImport candidateMap entry
+      packageIndex'   <- doPackageImport CoreBackup.candidateTables packageIndex entry
+      candidateMap' <- restoreTablesEntry [(candidatesTable, addCandidateRow)] entry candidateMap
       return (updateCandidates packageIndex' candidateMap')
   , restoreFinalize = do
       let combined = combineMaps packageMap candidateMap
@@ -54,9 +54,9 @@ updateCandidates packageIndex@(PartialIndex packageMap _) candidateMap =
                          , candPublic   = partialPublic   partialCand
                          }
     mkCandidate (pkgId, (Nothing, Just _)) =
-      fail $ show pkgId ++ ": candidate.csv without corresponding package"
+      fail $ show pkgId ++ ": candidate without corresponding package"
     mkCandidate (pkgId, (Just _, Nothing)) =
-      fail $ show pkgId ++ ": missing candidate.csv"
+      fail $ show pkgId ++ ": not in candidates.csv"
     mkCandidate _ =
       fail "mkCandidate: the impossible happened"
 
@@ -66,43 +66,36 @@ combineMaps map1 map2 =
       map2' = Map.map (\y -> (Nothing, Just y)) map2
   in Map.unionWith (\e1 e2 -> (fst e1, snd e2)) map1' map2'
 
-doCandidateImport :: PartialCandidates -> BackupEntry -> Restore PartialCandidates
-doCandidateImport candidates (BackupByteString ["package", pkgStr, "candidate.csv"] bs) = do
-  pkgId <- CoreBackup.parsePackageId pkgStr
-  csv <- importCSV "candidate.csv" bs
-  partial <- case csv of
-    [_version, ["public", public], "warnings" : warnings] ->
-      return PartialCandidate { partialWarnings = warnings
-                              , partialPublic   = read public
-                              }
-    _ ->
-      fail "candidate.csv has an invalid format"
-  return (Map.insert pkgId partial candidates)
-doCandidateImport candidates _ =
-  return candidates
+candidatesTable :: Table
+candidatesTable = Table "candidates"
+    ["pkg_name", "pkg_version", "is_public", "warnings", "migrated_pkg_tarball"]
+
+addCandidateRow :: Record -> PartialCandidates -> Restore PartialCandidates
+-- There can be no pending migration in a backup: see 'restoreFinalize' above
+addCandidateRow [nameStr, versionStr, public, warnings, _migrated] candidates = do
+    pkgId <- PackageIdentifier <$> parseText "package name" nameStr
+                               <*> parseText "package version" versionStr
+    isPublic <- parseRead "is_public" public
+    let partial = PartialCandidate { partialWarnings = map fieldString (parsePgArray warnings)
+                                   , partialPublic   = isPublic
+                                   }
+    return (Map.insert pkgId partial candidates)
+addCandidateRow row _ = badRow candidatesTable row
 
 {-------------------------------------------------------------------------------
   Create backup
 -------------------------------------------------------------------------------}
 
 backupCandidates :: CandidatePackages -> [BackupEntry]
-backupCandidates st = concatMap backupCandidate candidates
+backupCandidates st =
+    tableToBackup candidatesTable
+      [ [ BS8.pack (display (packageName candidate))
+        , BS8.pack (display (packageVersion candidate))
+        , BS8.pack (show (candPublic candidate))
+        , toPgArray (map stringField (candWarnings candidate))
+        , "True"
+        ]
+      | candidate <- candidates ]
+  : CoreBackup.packagesToExport CoreBackup.candidateTables (map candPkgInfo candidates)
   where
-    candidates :: [CandPkgInfo]
     candidates = PackageIndex.allPackages (candidateList st)
-
-backupCandidate :: CandPkgInfo -> [BackupEntry]
-backupCandidate candidate =
-    csvToBackup (CoreBackup.pkgPath (packageId candidate) "candidate.csv")
-                (backupExtraInfo candidate)
-  : CoreBackup.infoToAllEntries (candPkgInfo candidate)
-
--- | Backup the information CandPkgInfo adds on top of PkgInfo
-backupExtraInfo :: CandPkgInfo -> CSV
-backupExtraInfo candidate = [
-    [showVersion versionCSV]
-  , ["public", show (candPublic candidate)]
-  , "warnings" : candWarnings candidate
-  ]
-  where
-    versionCSV = Version [0,1] ["unstable"]

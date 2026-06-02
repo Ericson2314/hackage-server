@@ -264,7 +264,7 @@ data BooleanCovg = BooleanCovg {
   guards        :: (Int,Int),
   ifConditions  :: (Int,Int),
   qualifiers    :: (Int,Int)
-} deriving (Eq, Show)
+} deriving (Eq, Read, Show)
 
 data BuildCovg = BuildCovg {
   expressions       :: (Int,Int),
@@ -272,7 +272,7 @@ data BuildCovg = BuildCovg {
   alternatives      :: (Int,Int),
   localDeclarations :: (Int,Int),
   topLevel          :: (Int,Int)
-} deriving (Eq, Show)
+} deriving (Eq, Read, Show)
 
 instance Arbitrary BuildCovg where
   arbitrary =

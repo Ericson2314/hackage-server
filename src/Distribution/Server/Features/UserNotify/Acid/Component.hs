@@ -30,8 +30,7 @@ notifyStateComponent stateDir = do
     , stateHandle  = st
     , getState     = query st Acid.GetNotifyData
     , putState     = update st . Acid.ReplaceNotifyData
-    , backupState  = \backuptype tbl ->
-        [csvToBackup ["notifydata.csv"] (notifyDataToCSV backuptype tbl)]
+    , backupState  = \_ -> notifyDataToExport
     , restoreState = userNotifyBackup
     , resetState   = notifyStateComponent
     }

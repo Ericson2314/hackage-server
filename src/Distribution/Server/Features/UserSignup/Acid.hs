@@ -46,9 +46,7 @@ signupResetStateComponent stateDir = do
     , stateHandle  = st
     , getState     = query st GetSignupResetTable
     , putState     = update st . ReplaceSignupResetTable
-    , backupState  = \backuptype tbl ->
-        [csvToBackup ["signups.csv"] (signupInfoToCSV backuptype tbl)
-        ,csvToBackup ["resets.csv"]  (resetInfoToCSV backuptype tbl)]
+    , backupState  = signupResetToExport
     , restoreState = signupResetBackup
     , resetState   = signupResetStateComponent
     }

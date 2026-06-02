@@ -30,8 +30,7 @@ adminLogStateComponent stateDir = do
     , stateHandle  = st
     , getState     = query st State.GetAdminLog
     , putState     = update st . State.ReplaceAdminLog
-    , backupState  = \_ (State.AdminLog xs) ->
-                      [BackupByteString ["adminLog.txt"] . backupLogEntries $ xs]
+    , backupState  = \_ -> adminLogToExport
     , restoreState = restoreAdminLogBackup
     , resetState   = adminLogStateComponent
     }
