@@ -1,9 +1,9 @@
-{ hackage-server, pkgs, ... }:
+{ hackage-server, hackage-server-with-tests, pkgs, ... }:
 
 pkgs.testers.runNixOSTest {
   name = "hackage-server";
 
-  nodes.machine = { pkgs, ... }: {
+  nodes.machine = { ... }: {
     imports = [ ./nixos-module.nix ];
 
     services.hackage-server = {
@@ -16,7 +16,7 @@ pkgs.testers.runNixOSTest {
       ip = "127.0.0.1";
     };
 
-    environment.systemPackages = [ pkgs.curl ];
+    environment.systemPackages = [ hackage-server-with-tests ];
   };
 
   testScript = ''
@@ -32,9 +32,10 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("hackage-server.service")
     machine.succeed("test \"$(systemctl show -p NRestarts --value hackage-server.service)\" = 0")
 
-    # Smoke test
-    machine.succeed("curl -fsS --max-time 30 http://localhost:8080/")
-    machine.succeed("curl -fsS --max-time 10 http://localhost:8080/users/.json")
+    # Run the Haskell FeatureTest against the running server
+    print(machine.succeed(
+        "HACKAGE_TEST_URL=http://localhost:8080 FeatureTest 2>&1"
+    ))
 
     # Exercise concurrent requests through the activated listener.
     machine.succeed("for i in $(seq 1 10); do curl -fsS --max-time 10 http://localhost:8080/ >/dev/null & done; wait")

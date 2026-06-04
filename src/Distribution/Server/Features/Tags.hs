@@ -39,6 +39,7 @@ import Data.Map (Map)
 import qualified Data.Map as Map
 import Data.Function (fix)
 import Data.List (foldl')
+import Data.Aeson (toJSON)
 import Data.Char (toLower)
 
 data TagsFeature = TagsFeature {
@@ -157,7 +158,9 @@ tagsFeature CoreFeature{ queryLatestPackages }
         , tagListing = resourceAt "/packages/tag/:tag.:format"
         , tagAliasEdit = resourceAt "/packages/tag/:tag/alias"
         , tagAliasEditForm = resourceAt "/packages/tag/:tag/alias/edit"
-        , packageTagsListing = resourceAt "/package/:package/tags.:format"
+        , packageTagsListing = (resourceAt "/package/:package/tags.:format") {
+            resourceGet = [("json", servePackageTagsJSON)]
+          }
         , packageTagsEdit    = resourceAt "/package/:package/tags/edit"
         , tagUri = \format tag -> renderResource (tagListing r) [display tag, format]
         , tagsUri = \format -> renderResource (tagsListing r) [format]
@@ -168,6 +171,12 @@ tagsFeature CoreFeature{ queryLatestPackages }
       -- renaming tags and deleting them are also supported as happstack-state
       -- operations, but make sure this wouldn't circumvent calculated tags.
         }
+
+    servePackageTagsJSON :: DynamicPath -> ServerPartE Response
+    servePackageTagsJSON dpath = do
+        pkgname <- maybe mzero return (lookup "package" dpath >>= simpleParse)
+        tags <- queryTagsForPackage pkgname
+        return . toResponse . toJSON $ map display (Set.toList tags)
 
     tagsFeatureInterface = (emptyHackageFeature "tags") {
         featureResources =
