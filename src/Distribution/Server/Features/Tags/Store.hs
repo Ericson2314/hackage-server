@@ -29,6 +29,8 @@ data Store = Store {
   , getTagsForPackages :: forall m. MonadIO m => [PackageName] -> m (Map PackageName (Set Tag))
   , setPackageTags :: forall m. MonadIO m => PackageName -> Set Tag -> m ()
   , setTagPackages :: forall m. MonadIO m => Tag -> Set PackageName -> m ()
+    -- | Give a package a tag, or take it away (when False).
+  , setPackageTag :: forall m. MonadIO m => PackageName -> Tag -> Bool -> m ()
   , addTagAlias :: forall m. MonadIO m => Tag -> Tag -> m ()
   , insertReviewTags :: forall m. MonadIO m => PackageName -> Set Tag -> Set Tag -> m ()
   , replaceReviewTags :: forall m. MonadIO m => PackageName -> Set Tag -> Set Tag -> m ()
