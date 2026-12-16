@@ -1,7 +1,10 @@
 {-# LANGUAGE TemplateHaskell, StandaloneDeriving, GeneralizedNewtypeDeriving,
              DeriveDataTypeable, TypeFamilies, FlexibleInstances,
              MultiParamTypeClasses, BangPatterns #-}
-module Distribution.Server.Features.DownloadCount.State where
+module Distribution.Server.Features.DownloadCount.State (
+    module Distribution.Server.Features.DownloadCount.State
+  , module Distribution.Server.Features.DownloadCount.Types
+  ) where
 
 import Data.Time.Calendar (Day(..))
 import Data.Foldable (forM_)
@@ -41,6 +44,7 @@ import Distribution.Simple.Utils (writeFileAtomic)
 import Distribution.Server.Framework.Instances ()
 import Distribution.Server.Framework.MemSize
 import Distribution.Server.Util.CountingMap
+import Distribution.Server.Features.DownloadCount.Types
 
 {------------------------------------------------------------------------------
   Data types
@@ -82,36 +86,6 @@ instance CountingMap (Day, Version) OnDiskPerPkg where
   cmToList (OnDiskPerPkg ncm) = cmToList ncm
   cmToCSV  (OnDiskPerPkg ncm) = cmToCSV ncm
   cmInsertRecord r (OnDiskPerPkg ncm) = first OnDiskPerPkg `liftM` cmInsertRecord r ncm
-
-newtype RecentDownloads = RecentDownloads {
-    recentDownloads :: SimpleCountingMap PackageName
-  }
-  deriving (Show, Eq, MemSize)
-
-instance CountingMap PackageName RecentDownloads where
-  cmEmpty  = RecentDownloads cmEmpty
-  cmTotal  (RecentDownloads ncm) = cmTotal ncm
-  cmInsert kl n (RecentDownloads ncm) = RecentDownloads $ cmInsert kl n ncm
-  cmFind   k (RecentDownloads ncm) = cmFind k ncm
-  cmUnion  (RecentDownloads a) (RecentDownloads b) = RecentDownloads (cmUnion a b)
-  cmToList (RecentDownloads ncm) = cmToList ncm
-  cmToCSV  (RecentDownloads ncm) = cmToCSV ncm
-  cmInsertRecord r (RecentDownloads ncm) = first RecentDownloads `liftM` cmInsertRecord r ncm
-
-newtype TotalDownloads = TotalDownloads {
-    totalDownloads :: SimpleCountingMap PackageName
-  }
-  deriving (Show, Eq, MemSize)
-
-instance CountingMap PackageName TotalDownloads where
-  cmEmpty  = TotalDownloads cmEmpty
-  cmTotal  (TotalDownloads ncm) = cmTotal ncm
-  cmInsert kl n (TotalDownloads ncm) = TotalDownloads $ cmInsert kl n ncm
-  cmFind   k (TotalDownloads ncm) = cmFind k ncm
-  cmUnion  (TotalDownloads a) (TotalDownloads b) = TotalDownloads (cmUnion a b)
-  cmToList (TotalDownloads ncm) = cmToList ncm
-  cmToCSV  (TotalDownloads ncm) = cmToCSV ncm
-  cmInsertRecord r (TotalDownloads ncm) = first TotalDownloads `liftM` cmInsertRecord r ncm
 
 {------------------------------------------------------------------------------
   Initial instances
@@ -262,6 +236,20 @@ replaceInMemStats = put
 recordedToday :: Query InMemStats Day
 recordedToday = asks inMemToday
 
+-- | Record a batch of downloads made on the given day: @(package, number of
+-- downloads)@ pairs. If the stats are for an earlier day, first start
+-- counting the new day, and return the earlier day's stats.
+registerDownloadsOn :: Day -> [(PackageId, Int)] -> Update InMemStats (Maybe InMemStats)
+registerDownloadsOn today pkgs = do
+  st <- get
+  let (InMemStats _ counts, previous)
+        | inMemToday st == today = (st, Nothing)
+        | otherwise              = (initInMemStats today, Just st)
+  put $! InMemStats today (foldl' insert counts pkgs)
+  return previous
+  where
+    insert counts (pkgId, n) = cmInsert pkgId n counts
+
 -- | Record a single download.
 --
 -- Superseded by 'registerDownloads', which coalesces many downloads into a
@@ -285,4 +273,5 @@ makeAcidic ''InMemStats [ 'getInMemStats
                         , 'recordedToday
                         , 'registerDownload
                         , 'registerDownloads
+                        , 'registerDownloadsOn
                         ]
