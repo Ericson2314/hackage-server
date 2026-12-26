@@ -158,7 +158,7 @@ userSignupFeature ServerEnv{serverBaseURI, serverCron}
 
     captchaResource =
       (resourceAt "/users/register/captcha") {
-        resourceDesc = [ (GET,  "Acid.Get a new captcha") ]
+        resourceDesc = [ (GET,  "Get a new captcha") ]
       , resourceGet  = [ ("json", handlerGetCaptcha) ]
       }
 

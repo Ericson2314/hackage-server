@@ -79,9 +79,9 @@ adminLogFeature UserFeature{..} Store.Backend{backendStore = adminLogStore, back
       return . toResponse . adminLogPage userIdToName $ rows
 
     mkRow (time, actorId, Admin_GroupDelUser targetId group, reason) =
-          (time, actorId, "Acid.Delete", targetId, nameIt group, unpackUTF8 reason)
+          (time, actorId, "Delete", targetId, nameIt group, unpackUTF8 reason)
     mkRow (time, actorId, Admin_GroupAddUser targetId group, reason) =
-          (time, actorId, "Acid.Add", targetId, nameIt group, unpackUTF8 reason)
+          (time, actorId, "Add", targetId, nameIt group, unpackUTF8 reason)
 
     nameIt (MaintainerGroup pn) = "Maintainers for " ++ unpackUTF8 pn
     nameIt AdminGroup           = "Administrators"

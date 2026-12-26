@@ -145,7 +145,7 @@ data CoreFeature = CoreFeature {
     -- If this package was found, runs a `PackageChangeInfo` hook when done and
     -- returns True.
     updateSetPackageUploader :: forall m. MonadIO m => PackageId -> UserId -> m Bool,
-    -- | Acid.Sets the upload time of an existing package version.
+    -- | Sets the upload time of an existing package version.
     --
     -- If this package was found, runs a `PackageChangeInfo` hook when done and
     -- returns True.

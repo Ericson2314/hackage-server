@@ -28,7 +28,7 @@ acidStore stateDir = do
 
 platformStateComponent :: FilePath -> IO (StateComponent AcidState Acid.PlatformPackages)
 platformStateComponent stateDir = do
-  st <- openLocalStateFrom (stateDir </> "db" </> "Acid.PlatformPackages") Acid.initialPlatformPackages
+  st <- openLocalStateFrom (stateDir </> "db" </> "PlatformPackages") Acid.initialPlatformPackages
   return StateComponent {
       stateDesc    = "Platform packages"
     , stateHandle  = st
