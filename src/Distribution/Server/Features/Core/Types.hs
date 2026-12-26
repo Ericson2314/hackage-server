@@ -1,20 +1,20 @@
-{-# LANGUAGE TemplateHaskell #-}
 module Distribution.Server.Features.Core.Types (
     AddPackageResult(..)
   , VersionUpload(..)
   , IndexFile(..)
+  , mkPackageInfo
   ) where
 
 import Distribution.Server.Framework.MemSize (MemSize(..), memSize3)
-import Distribution.Server.Packages.Types (CabalFileText, MetadataRevIx, PkgTarball, TarballRevIx, UploadInfo)
+import Distribution.Server.Packages.Types
 import Distribution.Server.Users.Types (UserId, UserName)
 
 import Distribution.Package (PackageId)
 
 import Control.DeepSeq (NFData(..))
 import Data.ByteString.Lazy (LazyByteString)
-import Data.SafeCopy (base, deriveSafeCopy)
 import Data.Time.Clock (UTCTime)
+import qualified Data.Vector as Vec
 
 -- | The outcome of adding a package version.
 data AddPackageResult
@@ -25,8 +25,6 @@ data AddPackageResult
     -- not the expected ones.
   | PackagesChangedModuloCase
   deriving (Eq, Show)
-
-deriveSafeCopy 0 'base ''AddPackageResult
 
 -- | When and by whom a revision of a package version was uploaded, without
 -- its cabal file.
@@ -50,3 +48,15 @@ data IndexFile
     -- | The TUF metadata of a package tarball.
   | IndexPackageMetadata !PackageId !TarballRevIx !UTCTime !PkgTarball
   | IndexExtraFile !FilePath !UTCTime !LazyByteString
+
+-- | A new package version with one revision.
+mkPackageInfo :: PackageId -> CabalFileText -> UploadInfo -> Maybe PkgTarball -> PkgInfo
+mkPackageInfo pkgid cabalfile uploadinfo mtarball =
+            PkgInfo {
+              pkgInfoId            = pkgid,
+              pkgMetadataRevisions = Vec.singleton (cabalfile, uploadinfo),
+              pkgTarballRevisions  = case mtarball of
+                                       Nothing      -> Vec.empty
+                                       Just tarball -> Vec.singleton
+                                                         (tarball, uploadinfo)
+            }

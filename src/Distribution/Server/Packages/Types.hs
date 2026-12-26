@@ -1,7 +1,11 @@
+{-# LANGUAGE DeriveDataTypeable #-}
 {-# LANGUAGE DerivingStrategies #-}
-{-# LANGUAGE GeneralizedNewtypeDeriving, DeriveDataTypeable,
-             StandaloneDeriving, TemplateHaskell, TypeFamilies,
-             RecordWildCards #-}
+{-# LANGUAGE GeneralizedNewtypeDeriving #-}
+{-# LANGUAGE MultiParamTypeClasses #-}
+{-# LANGUAGE RecordWildCards #-}
+{-# LANGUAGE StandaloneDeriving #-}
+{-# LANGUAGE TemplateHaskell #-}
+{-# LANGUAGE TypeFamilies #-}
 
 -----------------------------------------------------------------------------
 -- |
@@ -18,6 +22,12 @@
 module Distribution.Server.Packages.Types where
 
 
+import Data.Int (Int32)
+import Database.Beam.Backend (FromBackendRow(..))
+import Database.Beam.Backend.SQL (HasSqlValueSyntax(..))
+import Database.Beam.Postgres (Postgres)
+import Database.Beam.Postgres.Syntax (PgValueSyntax)
+import qualified Data.Text as T
 import Distribution.Server.Framework (FromReqURI(..))
 import Distribution.Server.Users.Types (UserId(..))
 import Distribution.Server.Framework.BlobStorage (BlobId, BlobId_v0, BlobStorage)
@@ -152,16 +162,22 @@ instance Package PkgInfo where
   Utility
 -------------------------------------------------------------------------------}
 
-newtype MetadataRevIx = MetadataRevIx { getMetadataRevIx :: Int }
-  deriving newtype (Eq, Ord, Show, MemSize, Read, FromReqURI, ToJSON, Serialize)
+newtype MetadataRevIx = MetadataRevIx { getMetadataRevIx :: Int32 }
+  deriving newtype (Eq, Ord, Show, Read, ToJSON, Serialize, Num, Enum, HasSqlValueSyntax PgValueSyntax, FromBackendRow Postgres)
+
+instance MemSize MetadataRevIx where memSize _ = 1
+instance FromReqURI MetadataRevIx where fromReqURI = fmap (MetadataRevIx . fromIntegral) . (fromReqURI :: String -> Maybe Int)
 
 instance SafeCopy MetadataRevIx where
     getCopy = contain Serialize.get
     putCopy = contain . Serialize.put
     errorTypeName _ = "MetadataRevIx"
 
-newtype TarballRevIx = TarballRevIx { getTarballRevIx :: Int }
-  deriving newtype (Eq, Ord, Show, MemSize, Read, FromReqURI, ToJSON, Serialize)
+newtype TarballRevIx = TarballRevIx { getTarballRevIx :: Int32 }
+  deriving newtype (Eq, Ord, Show, Read, ToJSON, Serialize, Num, Enum, HasSqlValueSyntax PgValueSyntax, FromBackendRow Postgres)
+
+instance MemSize TarballRevIx where memSize _ = 1
+instance FromReqURI TarballRevIx where fromReqURI = fmap (TarballRevIx . fromIntegral) . (fromReqURI :: String -> Maybe Int)
 
 instance SafeCopy TarballRevIx where
     getCopy = contain Serialize.get
@@ -189,13 +205,13 @@ pkgLatestRevision = toMetadataRevision . Vec.last . pkgMetadataRevisions
 pkgSpecificRevision :: PkgInfo -> MetadataRevIx -> Maybe MetadataRevision
 pkgSpecificRevision pkg (MetadataRevIx revno)
   = fmap toMetadataRevision
-  $ pkgMetadataRevisions pkg Vec.!? revno
+  $ pkgMetadataRevisions pkg Vec.!? fromIntegral revno
 
 pkgAllRevisionsCabalFiles :: PkgInfo -> [CabalFileText]
 pkgAllRevisionsCabalFiles = fmap fst . Vec.toList . pkgMetadataRevisions
 
 pkgSpecificTarball :: PkgInfo -> TarballRevIx -> Maybe (PkgTarball, UploadInfo)
-pkgSpecificTarball pkg (TarballRevIx revno) = pkgTarballRevisions pkg Vec.!? revno
+pkgSpecificTarball pkg (TarballRevIx revno) = pkgTarballRevisions pkg Vec.!? fromIntegral revno
 
 pkgAllTarballs :: PkgInfo -> [(PkgTarball, UploadInfo)]
 pkgAllTarballs = Vec.toList . pkgTarballRevisions
@@ -219,7 +235,7 @@ pkgNumRevisions :: PkgInfo -> Int
 pkgNumRevisions = Vec.length . pkgMetadataRevisions
 
 pkgMaxRevision :: PkgInfo -> MetadataRevIx
-pkgMaxRevision = MetadataRevIx . subtract 1 . pkgNumRevisions
+pkgMaxRevision = MetadataRevIx . fromIntegral . subtract 1 . pkgNumRevisions
 
 -- | The latest tarball for a package (if any)
 --
@@ -304,3 +320,6 @@ instance Migrate PkgTarball where
 
 deriveSafeCopy 3 'extension ''PkgTarball
 
+instance HasSqlValueSyntax PgValueSyntax PkgInfo where sqlValueSyntax = sqlValueSyntax . T.pack . show
+instance HasSqlValueSyntax PgValueSyntax PkgTarball where sqlValueSyntax = sqlValueSyntax . T.pack . show
+instance HasSqlValueSyntax PgValueSyntax CabalFileText where sqlValueSyntax = sqlValueSyntax . T.pack . show

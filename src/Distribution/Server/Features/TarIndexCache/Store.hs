@@ -5,12 +5,10 @@ module Distribution.Server.Features.TarIndexCache.Store
   , Store(..)
   ) where
 
-import Distribution.Server.Framework (AbstractStateComponent)
 import Distribution.Server.Framework.BlobStorage (BlobId)
 
 data Backend = Backend {
     backendStore :: Store
-  , backendState :: [AbstractStateComponent]
   }
 
 data Store = Store {

@@ -7,7 +7,7 @@ module Distribution.Server.Features.HaskellPlatform (
 
 import Distribution.Server.Framework
 
-import Distribution.Server.Features.HaskellPlatform.Acid (acidStore)
+import Distribution.Server.Features.HaskellPlatform.Postgres (postgresStore)
 import qualified Distribution.Server.Features.HaskellPlatform.Store as Store
 
 import Distribution.Package
@@ -44,8 +44,8 @@ data PlatformResource = PlatformResource {
 }
 
 initPlatformFeature :: ServerEnv -> IO (IO PlatformFeature)
-initPlatformFeature ServerEnv{serverStateDir} = do
-    platformState <- acidStore serverStateDir
+initPlatformFeature ServerEnv{serverPgConn} = do
+    platformState <- postgresStore serverPgConn
 
     return $ do
       let feature = platformFeature platformState
@@ -63,7 +63,6 @@ platformFeature Store.Backend{..}
               platformPackage
             , platformPackages
             ]
-      , featureState = backendState
       }
 
     platformResource = fix $ \r -> PlatformResource

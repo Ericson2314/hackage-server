@@ -12,15 +12,13 @@ module Distribution.Server.Features.PreferredVersions (
     classifyVersions,
 
     PreferredRender(..),
-    preferredStateComponent,
 
     maybeBestVersion,
   ) where
 
 import Distribution.Server.Framework
 
-import qualified Distribution.Server.Features.PreferredVersions.Acid as Acid
-import Distribution.Server.Features.PreferredVersions.Acid (preferredStateComponent)
+import qualified Distribution.Server.Features.PreferredVersions.Postgres as Postgres
 import qualified Distribution.Server.Features.PreferredVersions.Store as Store
 import Distribution.Server.Features.PreferredVersions.Types
 
@@ -108,8 +106,8 @@ initVersionsFeature :: ServerEnv
                         -> TagsFeature
                         -> UserFeature
                         -> IO VersionsFeature)
-initVersionsFeature env@ServerEnv{serverStateDir} = do
-    preferredBackend <- Acid.acidStore serverStateDir
+initVersionsFeature env@ServerEnv{serverPgConn} = do
+    preferredBackend <- Postgres.postgresStore serverPgConn
     deprecatedHook <- newHook
     updatePreferredHook <- newHook
 
@@ -135,7 +133,7 @@ versionsFeature ServerEnv{ serverVerbosity = verbosity }
                 UploadFeature{..}
                 TagsFeature{..}
                 UserFeature{ guardAuthorised_ }
-                Store.Backend{backendStore = preferredStore, backendState}
+                Store.Backend{backendStore = preferredStore}
                 deprecatedHook
                 updatePreferredHook
   = VersionsFeature{..}
@@ -151,7 +149,6 @@ versionsFeature ServerEnv{ serverVerbosity = verbosity }
             ]
       , featurePostInit = do updateDeprecatedTags
                              ephemeralPrefsMigration
-      , featureState    = backendState
       }
 
     queryGetPreferredInfo :: MonadIO m => PackageName -> m PreferredInfo

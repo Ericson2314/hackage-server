@@ -13,7 +13,7 @@ import Distribution.Server.Framework
 import Distribution.Server.Features.Core
 import Distribution.Server.Features.Users
 
-import Distribution.Server.Features.Mirror.Acid (acidStore)
+import Distribution.Server.Features.Mirror.Postgres (postgresStore)
 import qualified Distribution.Server.Features.Mirror.Store as Store
 import Distribution.Server.Packages.Types
 import Distribution.Server.Users.Types
@@ -58,9 +58,9 @@ initMirrorFeature :: ServerEnv
                   -> IO (CoreFeature
                       -> UserFeature
                       -> IO MirrorFeature)
-initMirrorFeature env@ServerEnv{serverStateDir} = do
+initMirrorFeature env@ServerEnv{serverPgConn} = do
     -- Canonical state
-    mirrorersState <- acidStore serverStateDir
+    mirrorersState <- postgresStore serverPgConn
 
     return $ \core user@UserFeature{..} -> do
       -- Tie the knot with a do-rec
@@ -92,7 +92,7 @@ mirrorFeature ServerEnv{serverBlobStore = store}
                          , updateSetPackageUploader
                          }
               UserFeature{..}
-              Store.Backend{backendStore = mirrorersState, backendState}
+              Store.Backend{backendStore = mirrorersState}
               mirrorGroup mirrorGroupResource
   = (MirrorFeature{..}, mirrorersGroupDesc)
   where
@@ -108,7 +108,6 @@ mirrorFeature ServerEnv{serverBlobStore = store}
             [ groupResource     mirrorGroupResource
             , groupUserResource mirrorGroupResource
             ]
-      , featureState = backendState
       }
 
     mirrorResource = MirrorResource {

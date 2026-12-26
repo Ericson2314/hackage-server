@@ -12,7 +12,7 @@ import Distribution.Server.Features.Users
 import Distribution.Server.Features.Upload
 import Distribution.Server.Features.Core
 
-import qualified Distribution.Server.Features.BuildReports.Acid as Acid
+import qualified Distribution.Server.Features.BuildReports.Postgres as Postgres
 import qualified Distribution.Server.Features.BuildReports.Store as Store
 
 import Data.Time.Clock (UTCTime)
@@ -82,8 +82,8 @@ initBuildReportsFeature :: String
                             -> UploadFeature
                             -> CoreResource
                             -> IO ReportsFeature)
-initBuildReportsFeature name env@ServerEnv{serverStateDir} = do
-    reportsBackend <- Acid.acidStore name serverStateDir
+initBuildReportsFeature name env@ServerEnv{serverPgConn} = do
+    reportsBackend <- Postgres.postgresStore name serverPgConn
 
     return $ \user upload core -> do
       let feature = buildReportsFeature name env
@@ -106,7 +106,7 @@ buildReportsFeature name
                                 , lookupPackageId
                                 , corePackagePage
                                 }
-                    Store.Backend{backendStore = reportsStore, backendState}
+                    Store.Backend{backendStore = reportsStore}
   = ReportsFeature{..}
   where
     reportsFeatureInterface = (emptyHackageFeature name) {
@@ -121,7 +121,6 @@ buildReportsFeature name
             , reportsReset
             , reportsTestsEnabled
             ]
-      , featureState = backendState
       }
 
     reportsResource = ReportsResource

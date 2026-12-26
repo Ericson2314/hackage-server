@@ -1,7 +1,14 @@
-{-# LANGUAGE NamedFieldPuns  #-}
-{-# LANGUAGE RankNTypes      #-}
-{-# LANGUAGE RecordWildCards #-}
-{-# LANGUAGE RecursiveDo     #-}
+{-# LANGUAGE DeriveAnyClass      #-}
+{-# LANGUAGE DeriveGeneric       #-}
+{-# LANGUAGE FlexibleContexts, FlexibleInstances   #-}
+{-# LANGUAGE MultiParamTypeClasses #-}
+{-# LANGUAGE NamedFieldPuns      #-}
+{-# LANGUAGE OverloadedStrings   #-}
+{-# LANGUAGE RankNTypes          #-}
+{-# LANGUAGE RecordWildCards     #-}
+{-# LANGUAGE RecursiveDo         #-}
+{-# LANGUAGE StandaloneDeriving  #-}
+{-# LANGUAGE TypeFamilies        #-}
 module Distribution.Server.Features.Core (
     CoreFeature(..),
     CoreResource(..),
@@ -39,26 +46,29 @@ import qualified Data.Vector                                        as Vec
 -- hackage
 import           Distribution.Server.Prelude
 
-import           Distribution.Server.Features.Core.Acid             (acidStore)
+import           Distribution.Server.Features.Core.Postgres         (postgresStore)
 import qualified Distribution.Server.Features.Core.Store            as Store
-import qualified Distribution.Server.Features.Core.State            as Acid
+import           Distribution.Server.Features.Core.Types            (mkPackageInfo)
 import           Distribution.Server.Features.Security.SHA256       (sha256)
 import           Distribution.Server.Features.Users
 import           Distribution.Server.Framework
 import qualified Distribution.Server.Framework.BlobStorage          as BlobStorage
+import           Distribution.Server.Framework.BlobStorage (BlobId)
 import qualified Distribution.Server.Framework.ResponseContentTypes as Resource
 import           Distribution.Server.Packages.Index                 (TarIndexEntry (..))
 import qualified Distribution.Server.Packages.IndexTarballs         as IndexTarballs
 import           Distribution.Server.Packages.PackageIndex          (PackageIndex)
 import qualified Distribution.Server.Packages.PackageIndex          as PackageIndex
 import           Distribution.Server.Packages.Types
-import           Distribution.Server.Users.Types                    (UserId,
+import           Distribution.Server.Users.Types                    (UserId(..),
+                                                                     UserName(..),
                                                                      userName)
 
 -- Cabal
 import           Distribution.Package
 import           Distribution.Text                                  (display)
-import           Distribution.Version                               (nullVersion)
+import           Distribution.Version                               (Version, nullVersion)
+
 
 -- | The core feature, responsible for the main package index and all access
 -- and modifications of it.
@@ -328,9 +338,9 @@ data CoreResource = CoreResource {
 }
 
 initCoreFeature :: ServerEnv -> IO (UserFeature -> IO CoreFeature)
-initCoreFeature env@ServerEnv{serverStateDir, serverCacheDelay,
+initCoreFeature env@ServerEnv{serverPgConn, serverCacheDelay,
                               serverVerbosity = verbosity} = do
-    packagesBackend <- acidStore env verbosity False serverStateDir
+    packagesBackend <- postgresStore serverPgConn
     let packagesStore = Store.backendStore packagesBackend
 
     -- Hooks
@@ -343,8 +353,6 @@ initCoreFeature env@ServerEnv{serverStateDir, serverCacheDelay,
     existingIndexTar <- IndexTarballs.readIndexTarballs (indexTarballDir env)
 
     return $ \users -> do
-
-      Store.backendMigrate packagesBackend (queryGetUserDb users)
 
       rec let (feature, getIndexTarball)
                 = coreFeature env users
@@ -396,7 +404,7 @@ coreFeature :: ServerEnv
                , IO IndexTarballInfo )
 
 coreFeature env@ServerEnv{serverBlobStore = store} UserFeature{..}
-            Store.Backend{backendStore = packagesStore, backendState} cacheIndexTarball
+            Store.Backend{backendStore = packagesStore} cacheIndexTarball
             packageChangeHook
             preIndexUpdateHook
             packageDownloadHook
@@ -419,7 +427,6 @@ coreFeature env@ServerEnv{serverBlobStore = store} UserFeature{..}
           , coreAdminDeauth
           , corePackUserDeauth
           ]
-      , featureState    = backendState
       , featureCaches   = [
             CacheComponent {
               cacheDesc       = "main package index tarball",
@@ -450,7 +457,7 @@ coreFeature env@ServerEnv{serverBlobStore = store} UserFeature{..}
     corePackagePage = resourceAt "/package/:package.:format"
     corePackageRedirect = (resourceAt "/package/") {
         resourceDesc = [(GET,  "Redirect to /packages/")]
-      , resourceGet  = [("", \_ -> seeOther "/packages/" $ toResponse ())]
+      , resourceGet  = [("", \_ -> seeOther ("/packages/" :: String) $ toResponse ())]
       }
     corePackageTarball = (resourceAt "/package/:package/:tarball.tar.gz") {
         resourceDesc = [(GET, "Get package tarball")]
@@ -568,7 +575,7 @@ coreFeature env@ServerEnv{serverBlobStore = store} UserFeature{..}
       muserInfo <- queryLookupUserId uid
       let Just userInfo = muserInfo
 
-      let pkginfo = Acid.mkPackageInfo pkgid cabalFile uploadinfo mtarball
+      let pkginfo = mkPackageInfo pkgid cabalFile uploadinfo mtarball
       additionalEntries <- concat `liftM` runHook preIndexUpdateHook  (PackageChangeAdd pkginfo)
 
       addResult <- Store.addPackage packagesStore
@@ -634,6 +641,7 @@ coreFeature env@ServerEnv{serverBlobStore = store} UserFeature{..}
           runHook_ packageChangeHook  (PackageChangeInfo PackageUpdatedTarball oldpkginfo newpkginfo)
           return True
 
+    updateSetPackageUploader :: MonadIO m => PackageId -> UserId -> m Bool
     updateSetPackageUploader pkgid userid = do
       mpkginfo <- Store.setPackageUploader packagesStore pkgid userid
       case mpkginfo of
@@ -642,6 +650,7 @@ coreFeature env@ServerEnv{serverBlobStore = store} UserFeature{..}
           runHook_ packageChangeHook  (PackageChangeInfo PackageUpdatedUploader oldpkginfo newpkginfo)
           return True
 
+    updateSetPackageUploadTime :: MonadIO m => PackageId -> UTCTime -> m Bool
     updateSetPackageUploadTime pkgid time = do
       mpkginfo <- Store.setPackageUploadTime packagesStore pkgid time
       case mpkginfo of

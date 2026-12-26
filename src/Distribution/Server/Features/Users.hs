@@ -1,5 +1,11 @@
+{-# LANGUAGE DeriveAnyClass #-}
+{-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE FlexibleInstances #-}
+{-# LANGUAGE MultiParamTypeClasses #-}
 {-# LANGUAGE RankNTypes, NamedFieldPuns, RecordWildCards, RecursiveDo,
              BangPatterns, OverloadedStrings, TemplateHaskell, FlexibleContexts #-}
+{-# LANGUAGE StandaloneDeriving #-}
+{-# LANGUAGE TypeFamilies #-}
 {-# OPTIONS_GHC -fno-warn-orphans #-}
 module Distribution.Server.Features.Users (
     initUserFeature,
@@ -14,8 +20,8 @@ import Distribution.Server.Framework.Templating
 import qualified Distribution.Server.Framework.Auth as Auth
 
 import Distribution.Server.Users.Types
-import qualified Distribution.Server.Users.Users as Acid
-import qualified Distribution.Server.Features.Users.Acid as UserAcid
+import qualified Distribution.Server.Users.Users as Users
+import qualified Distribution.Server.Features.Users.Postgres as UserPostgres
 import qualified Distribution.Server.Features.Users.Store as UserStore
 import qualified Distribution.Server.Users.Group as Group
 import Distribution.Server.Users.Group
@@ -37,6 +43,7 @@ import qualified Data.Text as T
 import Distribution.Text (display, simpleParse)
 
 import Happstack.Server.Cookie (addCookie, mkCookie, CookieLife(Session))
+
 
 -- | A feature to allow manipulation of the database of users.
 --
@@ -71,9 +78,6 @@ data UserFeature = UserFeature {
     -- | A hook to override the default authentication error in particular
     -- circumstances.
     authFailHook       :: Hook Auth.AuthError (Maybe ErrorResponse),
-    -- | Retrieves the entire acid-state user base. Only the migration of old
-    -- acid core state needs this.
-    queryGetUserDb    :: forall m. MonadIO m => m Acid.Users,
     queryLookupUserId :: forall m. MonadIO m => UserId -> m (Maybe UserInfo),
     queryLookupUserName :: forall m. MonadIO m => UserName -> m (Maybe (UserId, UserInfo)),
     -- | Retrieves the given user accounts, leaving out ids that do not exist.
@@ -92,13 +96,13 @@ data UserFeature = UserFeature {
     -- | Creates a Hackage 2 user credential.
     newUserAuth       :: UserName -> PasswdPlain -> UserAuth,
     -- Adds a user with a fresh name.
-    updateAddUser     :: forall m. MonadIO m => UserName -> UserAuth -> m (Either Acid.ErrUserNameClash UserId),
+    updateAddUser     :: forall m. MonadIO m => UserName -> UserAuth -> m (Either Users.ErrUserNameClash UserId),
     -- Sets the account-enabled status of an existing user to True or False.
     updateSetUserEnabledStatus :: forall m. MonadIO m => UserId -> Bool
-                               -> m (Maybe (Either Acid.ErrNoSuchUserId Acid.ErrDeletedUser)),
+                               -> m (Maybe (Either Users.ErrNoSuchUserId Users.ErrDeletedUser)),
     -- Sets the credentials of an existing user.
     updateSetUserAuth :: forall m. MonadIO m => UserId -> UserAuth
-                      -> m (Maybe (Either Acid.ErrNoSuchUserId Acid.ErrDeletedUser)),
+                      -> m (Maybe (Either Users.ErrNoSuchUserId Users.ErrDeletedUser)),
 
     -- Adds a user to a group based on a "user" path component.
     --
@@ -242,9 +246,9 @@ deriveJSON (compatAesonOptionsDropPrefix "ui_")  ''UserGroupResource
 
 -- TODO: add renaming
 initUserFeature :: ServerEnv -> IO (IO UserFeature)
-initUserFeature serverEnv@ServerEnv{serverStateDir, serverTemplatesDir, serverTemplatesMode} = do
+initUserFeature serverEnv@ServerEnv{serverStateDir, serverPgConn, serverTemplatesDir, serverTemplatesMode} = do
   -- Canonical state
-  userBackend <- UserAcid.acidStore serverStateDir
+  userBackend <- UserPostgres.postgresStore serverPgConn
 
   -- Ephemeral state
   groupIndex   <- newMemStateWHNF emptyGroupIndex
@@ -290,7 +294,7 @@ userFeature :: Templates
             -> GroupResource
             -> ServerEnv
             -> (UserFeature, UserGroup)
-userFeature templates UserStore.Backend{backendStore = userStore, backendState = userStateComponents, backendAcidUserDb}
+userFeature templates UserStore.Backend{backendStore = userStore}
              groupIndex userAdded authFailHook groupChangedHook
              adminGroup adminResource userFeatureServerEnv
   = (UserFeature {..}, adminGroupDesc)
@@ -310,7 +314,6 @@ userFeature templates UserStore.Backend{backendStore = userStore, backendState =
               groupResource adminResource
             , groupUserResource adminResource
             ]
-      , featureState = userStateComponents
       , featureCaches = [
             CacheComponent {
               cacheDesc       = "user group index",
@@ -378,9 +381,6 @@ userFeature templates UserStore.Backend{backendStore = userStore, backendState =
     -- Queries and updates
     --
 
-    queryGetUserDb :: MonadIO m => m Acid.Users
-    queryGetUserDb = liftIO backendAcidUserDb
-
     queryLookupUserId :: MonadIO m => UserId -> m (Maybe UserInfo)
     queryLookupUserId = UserStore.lookupUserId userStore
 
@@ -391,7 +391,7 @@ userFeature templates UserStore.Backend{backendStore = userStore, backendState =
     queryLookupUserIds = UserStore.lookupUserIds userStore
 
     queryUserNamesFor :: MonadIO m => [UserId] -> m (UserId -> UserName)
-    queryUserNamesFor uids = Acid.userIdToNameIn <$> queryLookupUserIds uids
+    queryUserNamesFor uids = Users.userIdToNameIn <$> queryLookupUserIds uids
 
     queryAllUsers :: MonadIO m => m [(UserId, UserInfo)]
     queryAllUsers = UserStore.enumerateAllUsers userStore
@@ -402,15 +402,15 @@ userFeature templates UserStore.Backend{backendStore = userStore, backendState =
     querySearchUserNames :: MonadIO m => [String] -> m [(UserId, UserInfo)]
     querySearchUserNames = UserStore.searchUserNames userStore
 
-    updateAddUser :: MonadIO m => UserName -> UserAuth -> m (Either Acid.ErrUserNameClash UserId)
+    updateAddUser :: MonadIO m => UserName -> UserAuth -> m (Either Users.ErrUserNameClash UserId)
     updateAddUser = UserStore.addUser userStore
 
     updateSetUserEnabledStatus :: MonadIO m => UserId -> Bool
-                               -> m (Maybe (Either Acid.ErrNoSuchUserId Acid.ErrDeletedUser))
+                               -> m (Maybe (Either Users.ErrNoSuchUserId Users.ErrDeletedUser))
     updateSetUserEnabledStatus = UserStore.setUserEnabledStatus userStore
 
     updateSetUserAuth :: MonadIO m => UserId -> UserAuth
-                      -> m (Maybe (Either Acid.ErrNoSuchUserId Acid.ErrDeletedUser))
+                      -> m (Maybe (Either Users.ErrNoSuchUserId Users.ErrDeletedUser))
     updateSetUserAuth = UserStore.setUserAuth userStore
 
     --
@@ -554,7 +554,7 @@ userFeature templates UserStore.Backend{backendStore = userStore, backendState =
       username <- userNameInPath dpath
       muid     <- UserStore.addDisabledUser userStore username
       case muid of
-        Left  Acid.ErrUserNameClash ->
+        Left  Users.ErrUserNameClash ->
           errBadRequest "Username already exists"
             [MText "Cannot create a new user account with that username because already exists"]
         Right uid -> return . toResponse $
@@ -571,7 +571,7 @@ userFeature templates UserStore.Backend{backendStore = userStore, backendState =
       case merr of
         Nothing -> noContent $ toResponse ()
         --TODO: need to be able to delete user by name to fix this race condition
-        Just Acid.ErrNoSuchUserId -> errInternalError [MText "uid does not exist"]
+        Just Users.ErrNoSuchUserId -> errInternalError [MText "uid does not exist"]
 
     serveUserEnabledGet :: DynamicPath -> ServerPartE Response
     serveUserEnabledGet dpath = do
@@ -590,9 +590,9 @@ userFeature templates UserStore.Backend{backendStore = userStore, backendState =
       merr <- UserStore.setUserEnabledStatus userStore uid enabled
       case merr of
         Nothing -> noContent $ toResponse ()
-        Just (Left Acid.ErrNoSuchUserId) ->
+        Just (Left Users.ErrNoSuchUserId) ->
           errInternalError [MText "uid does not exist"]
-        Just (Right Acid.ErrDeletedUser) ->
+        Just (Right Users.ErrDeletedUser) ->
           errBadRequest "User deleted"
             [MText "Cannot disable account, it has already been deleted"]
 
@@ -639,7 +639,7 @@ userFeature templates UserStore.Backend{backendStore = userStore, backendState =
                   [ "username" $= display (userName uinfo)
                   , "token"    $= viewOriginalToken origTok
                   ]
-            Just Acid.ErrNoSuchUserId ->
+            Just Users.ErrNoSuchUserId ->
               errInternalError [MText "uid does not exist"]
 
         "revoke-auth-token" -> do
@@ -655,9 +655,9 @@ userFeature templates UserStore.Backend{backendStore = userStore, backendState =
                 Nothing ->
                   ok $ toResponse $
                     template [ "username" $= display (userName uinfo) ]
-                Just (Left Acid.ErrNoSuchUserId) ->
+                Just (Left Users.ErrNoSuchUserId) ->
                   errInternalError [MText "uid does not exist"]
-                Just (Right Acid.ErrTokenNotOwned) ->
+                Just (Right Users.ErrTokenNotOwned) ->
                   errBadRequest "Invalid auth token"
                     [MText "Cannot revoke this token, no such token."]
 
@@ -716,7 +716,7 @@ userFeature templates UserStore.Backend{backendStore = userStore, backendState =
           let auth = newUserAuth uname password
           muid <- UserStore.addUser userStore uname auth
           case muid of
-            Left Acid.ErrUserNameClash -> errForbidden "Error registering user" [MText "A user account with that user name already exists."]
+            Left Users.ErrUserNameClash -> errForbidden "Error registering user" [MText "A user account with that user name already exists."]
             Right _                     -> return uname
 
     -- Arguments: the auth'd user id, the user path id (derived from the :username)
@@ -740,8 +740,8 @@ userFeature templates UserStore.Backend{backendStore = userStore, backendState =
         res <- UserStore.setUserAuth userStore uid auth
         case res of
           Nothing -> return ()
-          Just (Left  Acid.ErrNoSuchUserId) -> errInternalError [MText "user id lookup failure"]
-          Just (Right Acid.ErrDeletedUser)  -> forbidChange "Cannot set passwords for deleted users"
+          Just (Left  Users.ErrNoSuchUserId) -> errInternalError [MText "user id lookup failure"]
+          Just (Right Users.ErrDeletedUser)  -> forbidChange "Cannot set passwords for deleted users"
       where
         forbidChange = errForbidden "Error changing password" . return . MText
 
@@ -923,14 +923,14 @@ userFeature templates UserStore.Backend{backendStore = userStore, backendState =
     addGroupIndex (UserId uid) uri desc =
         modifyMemState groupIndex $
           adjustGroupIndex
-            (IntMap.insertWith Set.union uid (Set.singleton uri))
+            (IntMap.insertWith Set.union (fromIntegral uid) (Set.singleton uri))
             (Map.insert uri desc)
 
     removeGroupIndex :: MonadIO m => UserId -> String -> m ()
     removeGroupIndex (UserId uid) uri =
         modifyMemState groupIndex $
           adjustGroupIndex
-            (IntMap.update (keepSet . Set.delete uri) uid)
+            (IntMap.update (keepSet . Set.delete uri) (fromIntegral uid))
             id
       where
         keepSet m = if Set.null m then Nothing else Just m
@@ -942,11 +942,11 @@ userFeature templates UserStore.Backend{backendStore = userStore, backendState =
             (IntMap.unionWith Set.union (IntMap.fromList . map mkEntry $ Group.toList ulist))
             (Map.insert uri desc)
       where
-        mkEntry (UserId uid) = (uid, Set.singleton uri)
+        mkEntry (UserId uid) = (fromIntegral uid, Set.singleton uri)
 
     getGroupIndex :: (Functor m, MonadIO m) => UserId -> m [String]
     getGroupIndex (UserId uid) =
-      liftM (maybe [] Set.toList . IntMap.lookup uid . usersToGroupUri) $ readMemState groupIndex
+      liftM (maybe [] Set.toList . IntMap.lookup (fromIntegral uid) . usersToGroupUri) $ readMemState groupIndex
 
     getIndexDesc :: MonadIO m => String -> m GroupDescription
     getIndexDesc uri =

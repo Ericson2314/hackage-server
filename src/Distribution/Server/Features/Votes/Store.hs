@@ -7,12 +7,10 @@ module Distribution.Server.Features.Votes.Store
   ) where
 
 import Distribution.Server.Features.Votes.Types
-import Distribution.Server.Framework.Feature (AbstractStateComponent)
 import Distribution.Server.Users.Types (UserId)
 
 import Distribution.Package (PackageName)
 
-import Control.Arrow ((&&&))
 import Control.Monad.Trans (MonadIO)
 import Data.List (group, sort)
 import Data.Map (Map)
@@ -20,7 +18,6 @@ import qualified Data.Map as Map
 
 data Backend = Backend {
     backendStore :: Store
-  , backendState :: [AbstractStateComponent]
   }
 
 data Store = Store {
@@ -36,7 +33,7 @@ data Store = Store {
 -- Using a Bayesian average (m=1.5, C=2) to calculate scoring
 votesScore :: Map UserId Score -> Float
 votesScore m =
-     let grouping = map (head &&& length) . group . sort . Map.elems $ m
+     let grouping = map (\g -> (head g, fromIntegral (length g) :: Score)) . group . sort . Map.elems $ m
          score :: Float
          score = fromIntegral ((sum $ map (uncurry (*)) grouping) + 3)/
                  fromIntegral (2 + sum (map snd grouping))

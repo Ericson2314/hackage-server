@@ -258,7 +258,6 @@ htmlFeature env@ServerEnv{..}
   where
     htmlFeatureInterface = (emptyHackageFeature "html") {
         featureResources = htmlResources
-      , featureState     = []
       , featureCaches    = [
            CacheComponent {
              cacheDesc       = "packages page by category",
@@ -719,7 +718,7 @@ mkHtmlCore ServerEnv{serverBaseURI, serverBlobStore}
           , "votes"             $= pkgVotes
           , "hasVotes"          $= pkgVotes > 0
           , "hasExecOnly"       $= (not . hasLibs) pkgdesc && (not . null) execs
-          , "userRating"        $= userRating
+          , "userRating"        $= fmap (fromIntegral :: Int32 -> Int) userRating
           , "score"             $= pkgScore
           , "hasrdeps"          $= not (rdeps == ([],[]))
           , "rdeps"             $= renderPkgPageDeps rdeps

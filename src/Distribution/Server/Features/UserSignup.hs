@@ -12,7 +12,7 @@ module Distribution.Server.Features.UserSignup (
     accountSuitableForPasswordReset
   ) where
 
-import qualified Distribution.Server.Features.UserSignup.Acid as Acid
+import qualified Distribution.Server.Features.UserSignup.Postgres as Postgres
 import qualified Distribution.Server.Features.UserSignup.Store as Store
 import Distribution.Server.Features.UserSignup.Types
 
@@ -99,10 +99,10 @@ initUserSignupFeature :: ServerEnv
                           -> UserDetailsFeature
                           -> UploadFeature
                           -> IO UserSignupFeature)
-initUserSignupFeature env@ServerEnv{ serverStateDir, serverTemplatesDir,
+initUserSignupFeature env@ServerEnv{ serverPgConn, serverTemplatesDir,
                                      serverTemplatesMode } = do
     -- Canonical state
-    signupResetBackend <- Acid.acidStore serverStateDir
+    signupResetBackend <- Postgres.postgresStore serverPgConn
 
     -- Page templates
     templates <- loadTemplates serverTemplatesMode
@@ -141,7 +141,6 @@ userSignupFeature ServerEnv{serverBaseURI, serverCron}
                             signupRequestResource,
                             resetRequestsResource,
                             resetRequestResource]
-      , featureState     = Store.backendState signupResetBackend
       , featureCaches    = []
       , featureReloadFiles = reloadTemplates templates
       , featurePostInit  = setupExpireCronJob

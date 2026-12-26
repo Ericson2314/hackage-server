@@ -5,8 +5,7 @@
 {-# LANGUAGE TupleSections    #-}
 -- | Security specific migration
 module Distribution.Server.Features.Security.Migration (
-    migratePkgTarball_v1_to_v2
-  , migrateCandidatePkgTarball_v1_to_v2
+    migrateCandidatePkgTarball_v1_to_v2
   ) where
 
 import Distribution.Server.Prelude
@@ -24,7 +23,6 @@ import qualified Data.Vector as Vec
 import Distribution.Package (PackageId)
 
 -- hackage
-import Distribution.Server.Features.Core.State
 import Distribution.Server.Features.PackageCandidates.Types
 import Distribution.Server.Features.Security.Layout
 import Distribution.Server.Framework hiding (Length)
@@ -37,35 +35,10 @@ import qualified Distribution.Server.Packages.PackageIndex as PackageIndex
   Migration of core data structures
 -------------------------------------------------------------------------------}
 
--- | Migrate from BlobId to BlobInfo in PkgTarball
+-- | Migrate from BlobId to BlobInfo in the PkgTarball of candidates
 --
 -- This is part of the security feature because this computes the additional
 -- information (SHA hashes) that we need for the TUF target files.
-migratePkgTarball_v1_to_v2 :: ServerEnv
-                           -> StateComponent AcidState PackagesState
-                           -> IO ()
-migratePkgTarball_v1_to_v2 env@ServerEnv{ serverVerbosity = verbosity }
-                           packagesState
-                           = do
-    precomputedHashes <- readPrecomputedHashes env
-    PackagesState{packageIndex} <- queryState packagesState GetPackagesState
-    let allPackages = PackageIndex.allPackages packageIndex
-        partitionSz = PackageIndex.numPackageVersions packageIndex `div` 10
-        partitioned = partition partitionSz allPackages
-    stats <- forM (zip [1..] partitioned) $ \(i, pkgs) ->
-      logTiming verbosity (partitionLogMsg i (length partitioned)) $
-        migratePkgs env updatePackage precomputedHashes pkgs
-    loginfo verbosity $ prettyMigrationStats (mconcat stats)
-  where
-    updatePackage :: PackageId -> PkgInfo -> IO ()
-    updatePackage pkgId pkgInfo = updateState packagesState
-                                $ UpdatePackageInfo pkgId pkgInfo
-
-    partitionLogMsg :: Int -> Int -> String
-    partitionLogMsg i n = "Computing blob info "
-                       ++ "(" ++ show i ++ "/" ++ show n ++ ")"
-
--- | Similar migration for candidates
 migrateCandidatePkgTarball_v1_to_v2 :: ServerEnv
                                     -> PackageIndex.PackageIndex CandPkgInfo
                                     -> (PackageId -> PkgInfo -> IO ())

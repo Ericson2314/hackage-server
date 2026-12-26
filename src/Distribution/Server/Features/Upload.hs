@@ -8,7 +8,7 @@ module Distribution.Server.Features.Upload (
 
 import Distribution.Server.Framework
 
-import qualified Distribution.Server.Features.Upload.Acid as UploadAcid
+import qualified Distribution.Server.Features.Upload.Postgres as UploadPostgres
 import qualified Distribution.Server.Features.Upload.Store as UploadStore
 
 import Distribution.Server.Features.Core
@@ -116,9 +116,9 @@ data UploadResult = UploadResult {
 
 initUploadFeature :: ServerEnv
                   -> IO (UserFeature -> CoreFeature -> IO UploadFeature)
-initUploadFeature env@ServerEnv{serverStateDir} = do
+initUploadFeature env@ServerEnv{serverPgConn} = do
     -- Canonical state
-    uploadBackend <- UploadAcid.acidStore serverStateDir
+    uploadBackend <- UploadPostgres.postgresStore serverPgConn
 
     packageUploaded  <- newHook
 
@@ -172,7 +172,7 @@ uploadFeature ServerEnv{serverBlobStore = store}
                          , updateAddPackage
                          }
               UserFeature{..}
-              UploadStore.Backend{backendStore = uploadStore, backendState = uploadStateComponents}
+              UploadStore.Backend{backendStore = uploadStore}
               trusteesGroup    trusteesGroupResource
               uploadersGroup   uploadersGroupResource
               maintainersGroup maintainersGroupResource
@@ -197,7 +197,6 @@ uploadFeature ServerEnv{serverBlobStore = store}
             , groupResource     uploadersGroupResource
             , groupUserResource uploadersGroupResource
             ]
-      , featureState = uploadStateComponents
       }
 
     uploadResource = UploadResource

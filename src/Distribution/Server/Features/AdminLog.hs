@@ -5,7 +5,7 @@
 
 module Distribution.Server.Features.AdminLog where
 
-import Distribution.Server.Features.AdminLog.Acid (acidStore)
+import Distribution.Server.Features.AdminLog.Postgres (postgresStore)
 import qualified Distribution.Server.Features.AdminLog.Store as Store
 import Distribution.Server.Features.AdminLog.Types
 import Distribution.Server.Users.Types (UserId)
@@ -41,8 +41,8 @@ instance IsHackageFeature AdminLogFeature where
     getFeatureInterface = adminLogFeatureInterface
 
 initAdminLogFeature :: ServerEnv -> IO (UserFeature -> IO AdminLogFeature)
-initAdminLogFeature ServerEnv{serverStateDir} = do
-  adminLogBackend <- acidStore serverStateDir
+initAdminLogFeature ServerEnv{serverPgConn} = do
+  adminLogBackend <- postgresStore serverPgConn
   return $ \users@UserFeature{groupChangedHook} -> do
 
     let feature = adminLogFeature users adminLogBackend
@@ -57,15 +57,14 @@ initAdminLogFeature ServerEnv{serverStateDir} = do
 adminLogFeature :: UserFeature
                 -> Store.Backend
                 -> AdminLogFeature
-adminLogFeature UserFeature{..} Store.Backend{backendStore = adminLogStore, backendState}
+adminLogFeature UserFeature{..} Store.Backend{backendStore = adminLogStore}
   = AdminLogFeature {..}
 
   where
     adminLogFeatureInterface =
       (emptyHackageFeature "admin-actions-log") {
         featureDesc      = "Log of additions and removals of users from groups.",
-        featureResources = [adminLogResource],
-        featureState     = backendState
+        featureResources = [adminLogResource]
       }
 
     adminLogResource :: Resource

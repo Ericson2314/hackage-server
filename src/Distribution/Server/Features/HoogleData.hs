@@ -96,7 +96,6 @@ hoogleDataFeature docsUpdatedState hoogleBundleUpdateJob
     hoogleDataFeatureInterface = (emptyHackageFeature "hoogle-data") {
         featureDesc      = "Provide a tarball of all package's hoogle files"
       , featureResources = [hoogleBundleResource]
-      , featureState     = []
       , featureCaches    = []
       , featurePostInit  = postInit
       }
@@ -125,7 +124,7 @@ hoogleDataFeature docsUpdatedState hoogleBundleUpdateJob
 
     postInit :: IO ()
     postInit = do
-        createDirectoryIfMissing False featureStateDir
+        createDirectoryIfMissing True featureStateDir
         prodFileCacheUpdate
         registerHook documentationChangeHook $ \pkgid -> do
           modifyMemState docsUpdatedState (Set.insert pkgid)

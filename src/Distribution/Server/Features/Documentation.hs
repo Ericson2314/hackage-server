@@ -10,7 +10,7 @@ module Distribution.Server.Features.Documentation (
 import Distribution.Server.Features.Security.SHA256       (sha256)
 import Distribution.Server.Framework
 
-import Distribution.Server.Features.Documentation.Acid (acidStore)
+import Distribution.Server.Features.Documentation.Postgres (postgresStore)
 import qualified Distribution.Server.Features.Documentation.Store as Store
 import Distribution.Server.Features.Upload
 import Distribution.Server.Features.Users
@@ -96,9 +96,9 @@ initDocumentationFeature :: String
                              -> VersionsFeature
                              -> IO DocumentationFeature)
 initDocumentationFeature name
-                         env@ServerEnv{serverStateDir} = do
+                         env@ServerEnv{serverPgConn} = do
     -- Canonical state
-    documentationBackend <- acidStore name serverStateDir
+    documentationBackend <- postgresStore name serverPgConn
 
     -- Hooks
     documentationChangeHook <- newHook
@@ -151,7 +151,6 @@ documentationFeature name
             , packageDocsWhole
             , packageDocsStats
             ]
-      , featureState = Store.backendState documentationBackend
       }
 
     queryHasDocumentation :: MonadIO m => PackageIdentifier -> m Bool

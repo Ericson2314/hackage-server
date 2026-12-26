@@ -11,7 +11,7 @@ module Distribution.Server.Features.Votes
   ) where
 
 import Distribution.Server.Features.Votes.Types (Score)
-import Distribution.Server.Features.Votes.Acid (acidStore)
+import Distribution.Server.Features.Votes.Postgres (postgresStore)
 import qualified Distribution.Server.Features.Votes.Render as Render
 import Distribution.Server.Features.Votes.Store
   ( Backend(..)
@@ -58,8 +58,8 @@ initVotesFeature :: ServerEnv
                    -> IO ( CoreFeature
                       -> UserFeature
                       -> IO VotesFeature)
-initVotesFeature env@ServerEnv{serverStateDir} = do
-  initVotesFeatureWith (acidStore serverStateDir) env
+initVotesFeature env@ServerEnv{serverPgConn} = do
+  initVotesFeatureWith (postgresStore serverPgConn) env
 
 initVotesFeatureWith :: IO Backend
                      -> ServerEnv
@@ -86,7 +86,7 @@ votesFeature ::  ServerEnv
              -> VotesFeature
 
 votesFeature  ServerEnv{..}
-              Backend{backendStore = votesState, backendState}
+              Backend{backendStore = votesState}
               CoreFeature { coreResource = CoreResource{..} }
               UserFeature{..}
               votesUpdated
@@ -97,7 +97,6 @@ votesFeature  ServerEnv{..}
         featureResources = [ packagesVotesResource
                            , packageVotesResource
                            ]
-      , featureState     = backendState
       }
 
 

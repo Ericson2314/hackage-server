@@ -3,7 +3,7 @@
 
 module Distribution.Server.Features.Vouch (VouchFeature(..), initVouchFeature, judgeVouch) where
 
-import Distribution.Server.Features.Vouch.Acid (acidStore)
+import Distribution.Server.Features.Vouch.Postgres (postgresStore)
 import qualified Distribution.Server.Features.Vouch.Store as Store
 import Distribution.Server.Features.Vouch.Types
 import Control.Monad.IO.Class (MonadIO)
@@ -19,7 +19,7 @@ import Text.XHtml.Strict (prettyHtmlFragment, stringToHtml, li)
 import Distribution.Server.Framework ((</>), DynamicPath, HackageFeature, IsHackageFeature, IsHackageFeature(..))
 import Distribution.Server.Framework (MessageSpan(MText), Method(..), Response, ServerEnv(..), ServerPartE)
 import Distribution.Server.Framework (emptyHackageFeature, errBadRequest)
-import Distribution.Server.Framework (featureDesc, featureReloadFiles, featureResources, featureState)
+import Distribution.Server.Framework (featureDesc, featureReloadFiles, featureResources)
 import Distribution.Server.Framework (liftIO, resourceAt, resourceDesc, resourceGet)
 import Distribution.Server.Framework (resourcePost, toResponse)
 import Distribution.Server.Framework.Templating (($=), TemplateAttr, getTemplate, loadTemplates, reloadTemplates, templateUnescaped)
@@ -72,8 +72,8 @@ renderVouchers lookupUserInfo (uid, timestamp) = do
   pure . toUTF8LBS . prettyHtmlFragment . li . stringToHtml $ name <> " vouched on " <> formatShow iso8601Format newUTCTime
 
 initVouchFeature :: ServerEnv -> IO (UserFeature -> UploadFeature -> IO VouchFeature)
-initVouchFeature ServerEnv{serverStateDir, serverTemplatesDir, serverTemplatesMode} = do
-  vouchBackend <- acidStore serverStateDir
+initVouchFeature ServerEnv{serverPgConn, serverTemplatesDir, serverTemplatesMode} = do
+  vouchBackend <- postgresStore serverPgConn
   templates <- loadTemplates serverTemplatesMode [ serverTemplatesDir, serverTemplatesDir </> "Html"]
                                                  ["vouch.html"]
   vouchTemplate <- getTemplate templates "vouch.html"
@@ -146,7 +146,6 @@ initVouchFeature ServerEnv{serverStateDir, serverTemplatesDir, serverTemplatesMo
               , resourcePost = [("html", handlePostVouch)]
               }
             ]
-          , featureState = Store.backendState vouchBackend
           , featureReloadFiles = reloadTemplates templates
           },
       drainQueuedNotifications = Store.drainQueuedNotifications vouchStore

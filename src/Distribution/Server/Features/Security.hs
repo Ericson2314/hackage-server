@@ -13,11 +13,11 @@ import qualified Data.ByteString.Lazy.Char8 as BS.Lazy
 
 -- Hackage
 import Distribution.Server.Features.Core
-import qualified Distribution.Server.Features.Security.Acid as Acid
+import qualified Distribution.Server.Features.Security.Postgres as Postgres
 import Distribution.Server.Features.Security.Layout
 import Distribution.Server.Features.Security.ResponseContentTypes
 import qualified Distribution.Server.Features.Security.Store as Store
-import Distribution.Server.Features.Security.State
+import Distribution.Server.Features.Security.Signing
 import Distribution.Server.Features.Security.Types
 import Distribution.Server.Features.Security.FileInfo
 import Distribution.Server.Framework
@@ -38,7 +38,7 @@ instance IsHackageFeature SecurityFeature where
 
 initSecurityFeature :: ServerEnv -> IO (CoreFeature -> IO SecurityFeature)
 initSecurityFeature env = do
-    securityBackend <- Acid.acidStore env (serverStateDir env)
+    securityBackend <- Postgres.postgresStore (serverPgConn env)
     return $ \coreFeature -> do
        let securityStore = Store.backendStore securityBackend
 
@@ -88,7 +88,7 @@ initSecurityFeature env = do
       case pkgLatestTarball pkgInfo of
         Nothing -> []
         Just (_tarball, UploadInfo uploadTime _uploadUserId, latestRev) ->
-          [MetadataEntry (pkgInfoId pkgInfo) (TarballRevIx latestRev) uploadTime]
+          [MetadataEntry (pkgInfoId pkgInfo) (TarballRevIx (fromIntegral latestRev)) uploadTime]
 
 -- | The main security feature
 --
@@ -103,12 +103,11 @@ initSecurityFeature env = do
 securityFeature :: ServerEnv
                 -> Store.Backend
                 -> SecurityFeature
-securityFeature env Store.Backend{backendStore = securityStore, backendState = securityStateComponents} =
+securityFeature env Store.Backend{backendStore = securityStore} =
     SecurityFeature{..}
   where
     securityFeatureInterface = (emptyHackageFeature "security") {
         featureDesc        = "TUF Security"
-      , featureState       = securityStateComponents
       , featureReloadFiles = updateRootMirrorsAndKeys env securityStore
       , featurePostInit    = updateRootMirrorsAndKeys env securityStore
                           >> setupResignCronJob env securityStore

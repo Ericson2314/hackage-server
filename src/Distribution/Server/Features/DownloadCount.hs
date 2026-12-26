@@ -17,16 +17,11 @@
 -- 1. In-memory (ACID): today's download counts per package version
 --
 -- 2. In-memory (cache): total download count over the last 30 days per package
---    (across all versions). This is computed once per day from the on-disk
+--    (across all versions). This is computed once per day from the historical
 --    statistics (3).
 --
--- 3. On-disk: total download per package per version per day. These are stored
---    in safe-copy format, one file per package; this allows to quickly load
---    the statistics for a given package to compute custom reports.
---
--- 4. On-disk: total download per package per version per day, stored as a single
---    CSV file that we append (1) to once per day. Strictly speaking this is
---    redundant, as this information is also stored in (3).
+-- 3. In PostgreSQL (`download_history`): total download per package per
+--    version per day.
 module Distribution.Server.Features.DownloadCount (
     DownloadFeature(..)
   , DownloadResource(..)
@@ -36,17 +31,15 @@ module Distribution.Server.Features.DownloadCount (
   ) where
 
 import Distribution.Server.Framework
-import Distribution.Server.Framework.BackupRestore
 
-import Distribution.Server.Features.DownloadCount.State
-import Distribution.Server.Features.DownloadCount.Backup
-import Distribution.Server.Features.DownloadCount.Acid (acidStore)
+import Distribution.Server.Features.DownloadCount.Types
+import Distribution.Server.Features.DownloadCount.Postgres (postgresStore)
 import qualified Distribution.Server.Features.DownloadCount.Store as Store
 import Distribution.Server.Features.Core
 import Distribution.Server.Features.Users
 
 import Distribution.Package
-import Distribution.Server.Util.CountingMap (cmFromCSV, cmToList)
+import Distribution.Server.Util.CountingMap (cmToList)
 
 import Data.Time.Calendar (Day, addDays)
 import Data.Time.Clock (getCurrentTime, utctDay)
@@ -85,8 +78,8 @@ data PackageDownloads = PackageDownloads {
 
 initDownloadFeature :: ServerEnv
                     -> IO (CoreFeature -> UserFeature -> IO DownloadFeature)
-initDownloadFeature serverEnv@ServerEnv{serverStateDir} = do
-    inMemBackend   <- acidStore serverStateDir
+initDownloadFeature serverEnv@ServerEnv{serverPgConn} = do
+    inMemBackend   <- postgresStore serverPgConn
     (recentDownloads,
      totalDownloads) <- computeRecentAndTotalDownloads (Store.backendStore inMemBackend)
     recentCache    <- newMemStateWHNF recentDownloads
@@ -124,16 +117,11 @@ downloadFeature CoreFeature{}
   = DownloadFeature{..}
   where
     inMemStore = Store.backendStore inMemBackend
-    -- Writing a checkpoint is part of the backend's lifecycle, not the store
-    -- interface; it does nothing for backends without one.
-    checkpointInMemStats = mapM_ abstractStateCheckpoint (Store.backendState inMemBackend)
 
     downloadFeatureInterface = (emptyHackageFeature "download") {
         featureResources = [ topDownloads downloadResource
-                           , downloadCSV
                            ]
       , featureRunHook   = void $ forkIO (flushDownloadsLoop serverFlushDownloadsPeriod)
-      , featureState     = Store.backendState inMemBackend
       , featurePreShutdown = shutdownFlush
       , featureCaches    = [
             CacheComponent {
@@ -171,10 +159,7 @@ downloadFeature CoreFeature{}
         logErrors "Error recording download counts" flushDownloads
 
     shutdownFlush :: IO ()
-    shutdownFlush = do
-        flushDownloadsSafe
-        logErrors "Error checkpointing download counts" $
-          checkpointInMemStats
+    shutdownFlush = flushDownloadsSafe
 
     flushDownloads :: IO ()
     flushDownloads = withMVar flushLock $ \() -> do
@@ -189,13 +174,12 @@ downloadFeature CoreFeature{}
         today <- getToday
 
         --TODO: this should be a daily cron job rather than being polled by the
-        -- flush loop: the rollover does a lot of I/O (it reads the whole
-        -- on-disk history) and it holds up the flush of the counts while it
-        -- runs.
+        -- flush loop.
 
-        -- The first flush each day moves the counts so far to the history
+        -- For the first flush each day we reset the in-memory stats and..
         dayChanged <- Store.rollOverDay inMemStore today
         when dayChanged $ do
+          -- Recompute recent and total downloads from history
           (recentDownloads,
            totalDownloads) <- computeRecentAndTotalDownloads inMemStore
           writeMemState recentDownloadsCache recentDownloads
@@ -216,37 +200,6 @@ downloadFeature CoreFeature{}
 
     sortedPackages :: RecentDownloads -> [PackageDownloads]
     sortedPackages = fmap (\(p, c) -> PackageDownloads (unPackageName p) c) . sortBy (flip compare `on` snd) . cmToList
-
-    downloadCSV = (resourceAt "/packages/downloads.:format") {
-        resourceDesc = [ (GET, "Get download counts")
-                       , (PUT, "Upload download counts (for import)")
-                       ]
-      , resourceGet  = [ ("csv", getDownloadCounts) ]
-      , resourcePut  = [ ("csv", putDownloadCounts) ]
-      }
-
-    getDownloadCounts :: DynamicPath -> ServerPartE Response
-    getDownloadCounts _path = do
-      guardAuthorised_ [InGroup adminGroup]
-      onDiskStats <- Store.getDownloadHistory inMemStore
-      let [BackupByteString _ bs] = onDiskBackup onDiskStats
-      return $ toResponse bs
-
-    putDownloadCounts :: DynamicPath -> ServerPartE Response
-    putDownloadCounts _path = do
-      guardAuthorised_ [InGroup adminGroup]
-      fileContents <- expectCSV
-      csv          <- importCSV "PUT input" fileContents
-      onDiskStats  <- cmFromCSV csv
-      liftIO $ do
-        --TODO: if the onDiskStats are large, can we stream it?
-        Store.putDownloadHistory inMemStore onDiskStats
-        (recentDownloads,
-         totalDownloads) <- computeRecentAndTotalDownloads inMemStore
-        writeMemState recentDownloadsCache recentDownloads
-        writeMemState totalDownloadsCache totalDownloads
-
-      ok $ toResponse $ "Imported " ++ show (length csv) ++ " records\n"
 
 {------------------------------------------------------------------------------
   Auxiliary

@@ -8,7 +8,7 @@ module Distribution.Server.Features.UserDetails (
     UserDetailsFeature(..),
   ) where
 
-import Distribution.Server.Features.UserDetails.Acid (acidStore)
+import Distribution.Server.Features.UserDetails.Postgres (postgresStore)
 import qualified Distribution.Server.Features.UserDetails.Store as Store
 import Distribution.Server.Features.UserDetails.Types
 import Distribution.Server.Framework
@@ -49,8 +49,8 @@ initUserDetailsFeature :: ServerEnv
                            -> CoreFeature
                            -> UploadFeature
                            -> IO UserDetailsFeature)
-initUserDetailsFeature ServerEnv{serverStateDir, serverTemplatesDir, serverTemplatesMode} = do
-    userDetailsBackend <- acidStore serverStateDir
+initUserDetailsFeature ServerEnv{serverPgConn, serverTemplatesDir, serverTemplatesMode} = do
+    userDetailsBackend <- postgresStore serverPgConn
 
     --TODO: link up to user feature to delete
 
@@ -70,14 +70,13 @@ userDetailsFeature :: Templates
                    -> CoreFeature
                    -> UploadFeature
                    -> UserDetailsFeature
-userDetailsFeature templates Store.Backend{backendStore = userDetailsStore, backendState} UserFeature{..} CoreFeature{..} UploadFeature{uploadersGroup}
+userDetailsFeature templates Store.Backend{backendStore = userDetailsStore} UserFeature{..} CoreFeature{..} UploadFeature{uploadersGroup}
   = UserDetailsFeature {..}
 
   where
     userDetailsFeatureInterface = (emptyHackageFeature "user-details") {
         featureDesc      = "Extra information about user accounts, email addresses etc."
       , featureResources = [userNameContactResource, userAdminInfoResource]
-      , featureState     = backendState
       , featureCaches    = []
       }
 

@@ -9,9 +9,7 @@
 module Distribution.Server.Features.UserNotify (
     UserNotifyFeature(..),
     getUserNotificationsOnRelease,
-    userNotifyBackup,
     initUserNotifyFeature,
-    notifyDataToExport,
 
     -- * getNotificationEmails
     getNotificationEmails,
@@ -19,9 +17,8 @@ module Distribution.Server.Features.UserNotify (
   ) where
 
 import Distribution.Server.Features.UserDetails.Types
-import qualified Distribution.Server.Features.UserNotify.Acid.Component as AcidComponent
+import qualified Distribution.Server.Features.UserNotify.Postgres as Postgres
 import qualified Distribution.Server.Features.UserNotify.Store as Store
-import Distribution.Server.Features.UserNotify.Backup
 import Distribution.Server.Features.UserNotify.Types
 import Prelude hiding (lookup)
 import Distribution.Package
@@ -222,10 +219,10 @@ initUserNotifyFeature :: ServerEnv
                           -> ReverseFeature
                           -> VouchFeature
                           -> IO UserNotifyFeature)
-initUserNotifyFeature ServerEnv{ serverStateDir, serverTemplatesDir,
+initUserNotifyFeature ServerEnv{ serverPgConn, serverTemplatesDir,
                                      serverTemplatesMode } = do
     -- Canonical state
-    notifyBackend <- AcidComponent.acidStore serverStateDir
+    notifyBackend <- Postgres.postgresStore serverPgConn
 
     -- Page templates
     templates <- loadTemplates serverTemplatesMode
@@ -383,7 +380,7 @@ userNotifyFeature UserFeature{..}
                   TagsFeature{..}
                   ReverseFeature{queryReverseIndex}
                   VouchFeature{drainQueuedNotifications}
-                  Store.Backend{backendStore = notifyStore, backendState}
+                  Store.Backend{backendStore = notifyStore}
                   templates
   = UserNotifyFeature {..}
 
@@ -392,7 +389,6 @@ userNotifyFeature UserFeature{..}
     userNotifyFeatureInterface = (emptyHackageFeature "user-notify") {
         featureDesc      = "Notifications to users on metadata updates."
       , featureResources = [userNotifyResource] -- TODO we can add json features here for updating prefs
-      , featureState     = backendState
       , featureCaches    = []
       , featureReloadFiles = reloadTemplates templates
       , featurePostInit  = setupNotifyCronJob

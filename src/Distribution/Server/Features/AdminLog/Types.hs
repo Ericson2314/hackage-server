@@ -1,14 +1,16 @@
-{-# LANGUAGE DeriveDataTypeable, OverloadedStrings, TypeFamilies, TemplateHaskell #-}
+{-# LANGUAGE OverloadedStrings, MultiParamTypeClasses, DeriveDataTypeable, TypeFamilies, TemplateHaskell #-}
 
 module Distribution.Server.Features.AdminLog.Types where
 
+import Database.Beam.Backend.SQL (HasSqlValueSyntax(..))
+import Database.Beam.Postgres.Syntax (PgValueSyntax)
+import qualified Data.Text as T
 import Distribution.Server.Users.Types (UserId)
 import Distribution.Server.Framework
 
 import Distribution.Server.Util.Parse (packUTF8, unpackUTF8)
 
 import Data.SafeCopy (base, deriveSafeCopy)
-import qualified Data.Text as T
 import qualified Data.ByteString.Lazy.Char8 as BS
 
 data GroupDesc = MaintainerGroup BS.ByteString | AdminGroup | TrusteeGroup | OtherGroup BS.ByteString deriving (Eq, Ord, Read, Show)
@@ -53,3 +55,5 @@ actionFromFields actionType uid groupText = action <*> pure uid <*> group
       ("other", name)      -> Just (OtherGroup (nameBytes name))
       _                    -> Nothing
     nameBytes = packUTF8 . T.unpack . T.drop 1
+
+instance HasSqlValueSyntax PgValueSyntax AdminAction where sqlValueSyntax = sqlValueSyntax . T.pack . show

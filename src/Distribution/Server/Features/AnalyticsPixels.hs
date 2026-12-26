@@ -13,7 +13,7 @@ import qualified Data.Set as Set
 import qualified Data.Text as T
 import Data.Aeson (toJSON, Value(..), object, (.=))
 
-import Distribution.Server.Features.AnalyticsPixels.Acid (acidStore)
+import Distribution.Server.Features.AnalyticsPixels.Postgres (postgresStore)
 import qualified Distribution.Server.Features.AnalyticsPixels.Store as Store
 import Distribution.Server.Features.AnalyticsPixels.Types
 
@@ -54,8 +54,8 @@ initAnalyticsPixelsFeature :: ServerEnv
                             -> UserFeature
                             -> UploadFeature
                             -> IO AnalyticsPixelsFeature)
-initAnalyticsPixelsFeature env@ServerEnv{serverStateDir} = do
-  dbAnalyticsPixelsState <- acidStore serverStateDir
+initAnalyticsPixelsFeature env@ServerEnv{serverPgConn} = do
+  dbAnalyticsPixelsState <- postgresStore serverPgConn
   analyticsPixelAdded    <- newHook
   analyticsPixelRemoved  <- newHook
 
@@ -77,7 +77,7 @@ analyticsPixelsFeature :: ServerEnv
                       -> AnalyticsPixelsFeature
 
 analyticsPixelsFeature  ServerEnv{..}
-              Store.Backend{backendStore = analyticsPixelsState, backendState}
+              Store.Backend{backendStore = analyticsPixelsState}
               CoreFeature { coreResource = CoreResource{..} }
               UserFeature{..}
               UploadFeature{..}
@@ -88,7 +88,6 @@ analyticsPixelsFeature  ServerEnv{..}
     analyticsPixelsFeatureInterface  = (emptyHackageFeature "AnalyticsPixels") {
         featureDesc      = "Allow users to attach analytics pixels to their packages",
         featureResources = [analyticsPixelsResource, userAnalyticsPixelsResource]
-      , featureState     = backendState
       }
 
     analyticsPixelsResource :: Resource

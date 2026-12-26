@@ -150,7 +150,6 @@ reverseFeature queryLookupPackageNames
   where
     reverseFeatureInterface = (emptyHackageFeature "reverse") {
         featureResources = map ($ reverseResource) []
-      , featureState     = []
       , featureCaches    = [
               CacheComponent {
                      cacheDesc       = "reverse index",

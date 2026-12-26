@@ -9,12 +9,11 @@ module Distribution.Server.Features.Core.Store
   , IndexFile(..)
   ) where
 
-import Distribution.Server.Framework (AbstractStateComponent, MemSize(..), memSize2)
+import Distribution.Server.Framework (MemSize(..), memSize2)
 import Distribution.Server.Features.Core.Types (AddPackageResult(..), IndexFile(..), VersionUpload(..))
 import Distribution.Server.Packages.Index (TarIndexEntry)
 import Distribution.Server.Packages.Types
 import Distribution.Server.Users.Types (UserId, UserName)
-import Distribution.Server.Users.Users (Users)
 
 import Distribution.Package (PackageId, PackageName)
 
@@ -25,11 +24,6 @@ import Data.Time.Clock (UTCTime)
 
 data Backend = Backend {
     backendStore   :: Store
-  , backendState   :: [AbstractStateComponent]
-    -- | Bring existing state up to date, given a way to get the user
-    -- database (only needed by some migrations). Run once at startup,
-    -- before the feature is used.
-  , backendMigrate :: IO Users -> IO ()
   }
 
 data Store = Store {

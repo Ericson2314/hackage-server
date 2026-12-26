@@ -16,8 +16,7 @@ import Data.Maybe (listToMaybe)
 import Distribution.Server.Framework
 import Distribution.Server.Framework.BlobStorage
 import qualified Distribution.Server.Framework.BlobStorage as BlobStorage
-import Distribution.Server.Framework.BackupRestore
-import Distribution.Server.Features.TarIndexCache.Acid (acidStore)
+import Distribution.Server.Features.TarIndexCache.Postgres (postgresStore)
 import qualified Distribution.Server.Features.TarIndexCache.Store as Store
 import Distribution.Server.Features.Users
 import Distribution.Server.Packages.Types
@@ -44,8 +43,8 @@ instance IsHackageFeature TarIndexCacheFeature where
 initTarIndexCacheFeature :: ServerEnv
                          -> IO (UserFeature
                              -> IO TarIndexCacheFeature)
-initTarIndexCacheFeature env@ServerEnv{serverStateDir} = do
-    tarIndexCacheBackend <- acidStore serverStateDir
+initTarIndexCacheFeature env@ServerEnv{serverPgConn} = do
+    tarIndexCacheBackend <- postgresStore serverPgConn
 
     return $ \users -> do
       let feature = tarIndexCacheFeature env users tarIndexCacheBackend
@@ -57,7 +56,7 @@ tarIndexCacheFeature :: ServerEnv
                      -> TarIndexCacheFeature
 tarIndexCacheFeature ServerEnv{serverBlobStore = store}
                      UserFeature{..}
-                     Store.Backend{backendStore = tarIndexCache, backendState} =
+                     Store.Backend{backendStore = tarIndexCache} =
    TarIndexCacheFeature{..}
   where
     tarIndexCacheFeatureInterface :: HackageFeature
@@ -67,7 +66,6 @@ tarIndexCacheFeature ServerEnv{serverBlobStore = store}
         -- (TODO: We could potentially check that if a package occurs in both
         -- packages then both caches point to identical tar indices, but for
         -- that we would need to be in IO)
-      , featureState = backendState
       , featureResources = [
             (resourceAt "/server-status/tarindices.:format") {
                 resourceDesc   = [ (GET,    "Which tar indices have been generated?")

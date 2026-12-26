@@ -11,7 +11,7 @@ import Distribution.Server.Features.Core
 import Distribution.Server.Features.Users
 
 import Distribution.Server.Users.Group (UserGroup(..), GroupDescription(..), nullDescription)
-import qualified Distribution.Server.Features.Distro.Acid as Acid
+import qualified Distribution.Server.Features.Distro.Postgres as Postgres
 import qualified Distribution.Server.Features.Distro.Store as Store
 import Distribution.Server.Features.Distro.Types
 import Distribution.Server.Util.Parse (unpackUTF8)
@@ -47,8 +47,8 @@ data DistroResource = DistroResource {
 
 initDistroFeature :: ServerEnv
                   -> IO (UserFeature -> CoreFeature -> IO DistroFeature)
-initDistroFeature ServerEnv{serverStateDir} = do
-    distrosBackend <- Acid.acidStore serverStateDir
+initDistroFeature ServerEnv{serverPgConn} = do
+    distrosBackend <- Postgres.postgresStore serverPgConn
     let distrosStore = Store.backendStore distrosBackend
 
     return $ \user@UserFeature{adminGroup, groupResourcesAt} core@CoreFeature{coreResource} -> do
@@ -83,7 +83,7 @@ distroFeature :: UserFeature
               -> DistroFeature
 distroFeature UserFeature{..}
               CoreFeature{coreResource=CoreResource{packageInPath}}
-              Store.Backend{backendStore = distrosStore, backendState}
+              Store.Backend{backendStore = distrosStore}
               maintainersGroupResource
               distroGroup
   = DistroFeature{..}
@@ -98,7 +98,6 @@ distroFeature UserFeature{..}
             , distroPackages
             , distroPackage
             ]
-      , featureState = backendState
       }
 
     queryPackageStatus :: MonadIO m => PackageName -> m [(DistroName, DistroPackageInfo)]

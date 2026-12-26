@@ -5,8 +5,7 @@ module Distribution.Server.Features.DownloadCount.Store
   , Store(..)
   ) where
 
-import Distribution.Server.Features.DownloadCount.State (OnDiskStats, RecentDownloads, TotalDownloads)
-import Distribution.Server.Framework (AbstractStateComponent)
+import Distribution.Server.Features.DownloadCount.Types (RecentDownloads, TotalDownloads)
 
 import Distribution.Package (PackageId)
 
@@ -15,7 +14,6 @@ import Data.Time.Calendar (Day)
 
 data Backend = Backend {
     backendStore :: Store
-  , backendState :: [AbstractStateComponent]
   }
 
 data Store = Store {
@@ -28,8 +26,4 @@ data Store = Store {
     -- | The downloads of each package in the history, first those between the
     -- two days (both included) and then all of them.
   , recentAndTotalDownloads :: forall m. MonadIO m => Day -> Day -> m (RecentDownloads, TotalDownloads)
-    -- | The whole history, for export.
-  , getDownloadHistory    :: forall m. MonadIO m => m OnDiskStats
-    -- | Replace the whole history, for import.
-  , putDownloadHistory    :: forall m. MonadIO m => OnDiskStats -> m ()
   }

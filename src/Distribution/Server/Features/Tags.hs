@@ -12,9 +12,9 @@ module Distribution.Server.Features.Tags (
 import Distribution.Server.Framework
 
 import Distribution.Server.Features.Tags.Types
-import qualified Distribution.Server.Features.Tags.Acid as Acid
+import qualified Distribution.Server.Features.Tags.Postgres as Postgres
 import qualified Distribution.Server.Features.Tags.Store as Store
-import qualified Distribution.Server.Features.Tags.State as State
+import qualified Distribution.Server.Features.Tags.Index as Index
 import Distribution.Server.Features.Core
 import Distribution.Server.Features.Upload
 import Distribution.Server.Features.Users
@@ -103,10 +103,10 @@ initTagsFeature :: ServerEnv
                     -> UploadFeature
                     -> UserFeature
                     -> IO TagsFeature)
-initTagsFeature ServerEnv{serverStateDir} = do
-    tagsBackend <- Acid.acidStore serverStateDir
+initTagsFeature ServerEnv{serverPgConn} = do
+    tagsBackend <- Postgres.postgresStore serverPgConn
     let tagsStore = Store.backendStore tagsBackend
-    specials  <- newMemStateWHNF State.emptyPackageTags
+    specials  <- newMemStateWHNF Index.emptyPackageTags
     updateTag <- newHook
     tagProposalLog <- newMemStateWHNF Map.empty
 
@@ -139,7 +139,7 @@ tagsFeature :: CoreFeature
             -> UploadFeature
             -> UserFeature
             -> Store.Backend
-            -> MemState State.PackageTags
+            -> MemState Index.PackageTags
             -> Hook (Set PackageName, Set Tag) ()
             -> MemState (Map PackageName (Set Tag, Set Tag))
             -> TagsFeature
@@ -147,7 +147,7 @@ tagsFeature :: CoreFeature
 tagsFeature CoreFeature{ queryLatestPackages }
             UploadFeature{ maintainersGroup, trusteesGroup }
             UserFeature{ guardAuthorised' }
-            Store.Backend{backendStore = tagsStore, backendState}
+            Store.Backend{backendStore = tagsStore}
             calculatedTags
             tagsUpdated
             tagProposalLog
@@ -186,7 +186,6 @@ tagsFeature CoreFeature{ queryLatestPackages }
             , packageTagsListing
             ]
       , featurePostInit = initImmutableTags
-      , featureState    = backendState
       , featureCaches   = [
             CacheComponent {
               cacheDesc       = "calculated tags",
@@ -198,7 +197,7 @@ tagsFeature CoreFeature{ queryLatestPackages }
     initImmutableTags :: IO ()
     initImmutableTags = do
             latestPackages <- queryLatestPackages
-            let calcTags = State.tagPackages $ constructImmutableTagIndex latestPackages
+            let calcTags = Index.tagPackages $ constructImmutableTagIndex latestPackages
             aliases <- mapM (Store.getTagAlias tagsStore) $ Map.keys calcTags
             let calcTags' = Map.toList . Map.fromListWith Set.union $ zip aliases (Map.elems calcTags)
             forM_ calcTags' $ uncurry setCalculatedTag
@@ -220,13 +219,13 @@ tagsFeature CoreFeature{ queryLatestPackages }
 
     setCalculatedTag :: Tag -> Set PackageName -> IO ()
     setCalculatedTag tag pkgs = do
-      modifyMemState calculatedTags (State.setTag tag pkgs)
+      modifyMemState calculatedTags (Index.setTag tag pkgs)
       Store.setTagPackages tagsStore tag pkgs
       runHook_ tagsUpdated (pkgs, Set.singleton tag)
 
     setCalculatedTagFor :: Tag -> PackageName -> Bool -> IO ()
     setCalculatedTagFor tag pkgname on = do
-      let change = if on then State.addTag else State.removeTag
+      let change = if on then Index.addTag else Index.removeTag
       modifyMemState calculatedTags (\tags -> fromMaybe tags (change pkgname tag tags))
       Store.setPackageTag tagsStore pkgname tag on
       runHook_ tagsUpdated (Set.singleton pkgname, Set.singleton tag)
@@ -291,23 +290,23 @@ tagsFeature CoreFeature{ queryLatestPackages }
           Nothing -> errBadRequest "Tags not recognized" [MText "Couldn't parse your tag list. It should be comma separated with any number of alphanumerical tags. Tags can also also have -+#*."]
 
 -- initial tags, on import
-constructTagIndex :: PackageIndex PkgInfo -> State.PackageTags
-constructTagIndex = foldl' addToTags State.emptyPackageTags . PackageIndex.allPackagesByName
+constructTagIndex :: PackageIndex PkgInfo -> Index.PackageTags
+constructTagIndex = foldl' addToTags Index.emptyPackageTags . PackageIndex.allPackagesByName
   where addToTags pkgTags pkgList =
             let info = pkgDesc $ pkgLatestRevision $ last pkgList
                 pkgname = packageName info
                 categoryTags = Set.fromList . constructCategoryTags . packageDescription $ info
                 immutableTags = Set.fromList . constructImmutableTags $ info
-            in State.setTags pkgname (Set.union categoryTags immutableTags) pkgTags
+            in Index.setTags pkgname (Set.union categoryTags immutableTags) pkgTags
 
 -- tags on startup
-constructImmutableTagIndex :: [PkgInfo] -> State.PackageTags
-constructImmutableTagIndex = foldl' addToTags State.emptyPackageTags
+constructImmutableTagIndex :: [PkgInfo] -> Index.PackageTags
+constructImmutableTagIndex = foldl' addToTags Index.emptyPackageTags
   where addToTags calcTags pkg =
             let info = pkgDesc $ pkgLatestRevision pkg
                 !pn = packageName info
                 !tags = constructImmutableTags info
-            in State.setTags pn (Set.fromList tags) calcTags
+            in Index.setTags pn (Set.fromList tags) calcTags
 
 -- These are constructed when a package is uploaded/on startup
 constructCategoryTags :: PackageDescription -> [Tag]

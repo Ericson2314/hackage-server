@@ -5,12 +5,10 @@ module Distribution.Server.Features.Users.Store
   , Store(..)
   ) where
 
-import Distribution.Server.Framework (AbstractStateComponent)
 import Distribution.Server.Users.Group (UserIdSet)
 import Distribution.Server.Users.Types (AuthToken, UserAuth, UserId, UserInfo, UserName)
 import Distribution.Server.Users.Users
-    ( Users
-    , ErrUserNameClash
+    ( ErrUserNameClash
     , ErrNoSuchUserId
     , ErrDeletedUser
     , ErrTokenNotOwned
@@ -22,10 +20,6 @@ import Data.Text (Text)
 
 data Backend = Backend {
     backendStore :: Store
-  , backendState :: [AbstractStateComponent]
-    -- | The whole acid-state user database. Only the migration of old acid
-    -- core state needs this, not the server itself.
-  , backendAcidUserDb :: IO Users
   }
 
 data Store = Store {
