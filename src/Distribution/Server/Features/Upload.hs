@@ -11,6 +11,7 @@ import Distribution.Server.Framework
 
 import qualified Distribution.Server.Features.Upload.Acid as UploadAcid
 import qualified Distribution.Server.Features.Upload.Store as UploadStore
+import Distribution.Server.Features.Upload.Types
 
 import Distribution.Server.Features.Core
 import Distribution.Server.Features.Users
@@ -72,6 +73,8 @@ data UploadFeature = UploadFeature {
     -- Returns whether the user is now a maintainer (also true if they
     -- already were). Unlike checking the group and then adding to it, two
     -- users cannot both claim the same package this way.
+    --
+    -- If the user was not a maintainer before, runs `groupChangedHook`.
     claimPackageMaintainers :: PackageName -> Users.UserId -> IO Bool,
 
     -- | Takes an upload request and, depending on the result of the
@@ -191,11 +194,16 @@ uploadFeature ServerEnv{serverBlobStore = store}
 
     claimPackageMaintainers :: PackageName -> Users.UserId -> IO Bool
     claimPackageMaintainers name uid = do
-        claimed <- UploadStore.claimPackageMaintainers uploadStore name uid
-        -- The store has added them already, but adding them through the group
-        -- also lists the package among the user's groups.
-        when claimed $ addUserToGroup (maintainersGroup name) uid
-        return claimed
+        result <- UploadStore.claimPackageMaintainers uploadStore name uid
+        let group        = maintainersGroup name
+            isMaintainer = result /= HeldByOthers
+        -- The store has them already, but adding them through the group also
+        -- lists the package among the user's groups. After a restart, that list
+        -- lacks names without a package, so this is not only for new claims.
+        when isMaintainer $ addUserToGroup group uid
+        when (result == Claimed) $
+          runHook_ groupChangedHook (groupDesc group, True, uid, uid, "initial upload")
+        return isMaintainer
 
     uploadFeatureInterface = (emptyHackageFeature "upload") {
         featureDesc = "Support for package uploads, and define groups for trustees, uploaders, and package maintainers"
@@ -296,11 +304,10 @@ uploadFeature ServerEnv{serverBlobStore = store}
             pkgid      = packageId pkg
             cabalfile  = CabalFileText $ toStrict pkgStr
             uploadinfo = UploadInfo now uid
-            existedBefore = packageExists pkgIndex pkgid
         -- For a new package, claim its maintainers group in one step before
         -- adding it, so that someone uploading a candidate for the same name
         -- at the same time cannot become a maintainer as well.
-        unless existedBefore $ do
+        unless (packageExists pkgIndex pkgid) $ do
             claimed <- liftIO $ claimPackageMaintainers (packageName pkgid) uid
             unless claimed $
               errForbidden "Upload failed"
@@ -312,11 +319,6 @@ uploadFeature ServerEnv{serverBlobStore = store}
         addResult <- updateAddPackage pkgid cabalfile uploadinfo (Just tarball) maintainers
         case addResult of
           Right () -> do
-             -- announce the new package's maintainers group, claimed above
-            when (not existedBefore) $ do
-                let group = maintainersGroup (packageName pkgid)
-                runHook_ groupChangedHook (groupDesc group, True,uid,uid,"initial upload")
-
             runHook_ packageUploaded pkgid
             return uresult
           Left err -> errForbidden "Upload failed" (addPackageErrorMessage pkgid err)

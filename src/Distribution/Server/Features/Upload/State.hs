@@ -1,7 +1,11 @@
 {-# LANGUAGE DeriveDataTypeable, TypeFamilies, TemplateHaskell #-}
+-- The SafeCopy instance for 'ClaimResult' is an orphan on purpose: it exists
+-- only because acid-state needs event results to be serialisable.
+{-# OPTIONS_GHC -Wno-orphans #-}
 
 module Distribution.Server.Features.Upload.State where
 
+import Distribution.Server.Features.Upload.Types
 import Distribution.Server.Framework.Instances ()
 import Distribution.Server.Framework.MemSize
 
@@ -25,6 +29,8 @@ data PackageMaintainers = PackageMaintainers {
 
 deriveSafeCopy 0 'base ''PackageMaintainers
 
+deriveSafeCopy 0 'base ''ClaimResult
+
 instance MemSize PackageMaintainers where
     memSize (PackageMaintainers a) = memSize1 a
 
@@ -41,14 +47,13 @@ modifyPackageMaintainers name func = State.modify (\pm -> pm {maintainers = alte
 addPackageMaintainer :: PackageName -> UserId -> Update PackageMaintainers ()
 addPackageMaintainer name uid = modifyPackageMaintainers name (Group.insert uid)
 
--- | Add a maintainer to a package that has none yet. Returns whether the
--- user is now a maintainer, which they also are if they already were.
-claimPackageMaintainers :: PackageName -> UserId -> Update PackageMaintainers Bool
+-- | Add a maintainer to a package that has none yet.
+claimPackageMaintainers :: PackageName -> UserId -> Update PackageMaintainers ClaimResult
 claimPackageMaintainers name uid = do
     current <- fromMaybe Group.empty . Map.lookup name <$> State.gets maintainers
-    if Group.null current || uid `Group.member` current
-      then modifyPackageMaintainers name (Group.insert uid) >> return True
-      else return False
+    if Group.null current
+      then modifyPackageMaintainers name (Group.insert uid) >> return Claimed
+      else return (if uid `Group.member` current then AlreadyMaintainer else HeldByOthers)
 
 removePackageMaintainer :: PackageName -> UserId -> Update PackageMaintainers ()
 removePackageMaintainer name uid = modifyPackageMaintainers name (Group.delete uid)
