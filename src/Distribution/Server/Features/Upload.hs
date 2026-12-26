@@ -68,6 +68,12 @@ data UploadFeature = UploadFeature {
     -- name itself, which may have maintainers before it has a package.
     queryMaintainersModuloCase :: PackageIndex PkgInfo -> PackageName -> IO (Map PackageName UserIdSet),
 
+    -- | Make the user the first maintainer of a package that has none yet.
+    -- Returns whether the user is now a maintainer (also true if they
+    -- already were). Unlike checking the group and then adding to it, two
+    -- users cannot both claim the same package this way.
+    claimPackageMaintainers :: PackageName -> Users.UserId -> IO Bool,
+
     -- | Takes an upload request and, depending on the result of the
     -- passed-in function, either commits the uploaded tarball to the blob
     -- storage or throws it away and yields an error.
@@ -183,6 +189,14 @@ uploadFeature ServerEnv{serverBlobStore = store}
       where
         names = Set.insert name (Set.map packageName (PackageIndex.lookupPackageIdsModuloCase pkgIndex name))
 
+    claimPackageMaintainers :: PackageName -> Users.UserId -> IO Bool
+    claimPackageMaintainers name uid = do
+        claimed <- UploadStore.claimPackageMaintainers uploadStore name uid
+        -- The store has added them already, but adding them through the group
+        -- also lists the package among the user's groups.
+        when claimed $ addUserToGroup (maintainersGroup name) uid
+        return claimed
+
     uploadFeatureInterface = (emptyHackageFeature "upload") {
         featureDesc = "Support for package uploads, and define groups for trustees, uploaders, and package maintainers"
       , featureResources =
@@ -282,16 +296,25 @@ uploadFeature ServerEnv{serverBlobStore = store}
             pkgid      = packageId pkg
             cabalfile  = CabalFileText $ toStrict pkgStr
             uploadinfo = UploadInfo now uid
+            existedBefore = packageExists pkgIndex pkgid
+        -- For a new package, claim its maintainers group in one step before
+        -- adding it, so that someone uploading a candidate for the same name
+        -- at the same time cannot become a maintainer as well.
+        unless existedBefore $ do
+            claimed <- liftIO $ claimPackageMaintainers (packageName pkgid) uid
+            unless claimed $
+              errForbidden "Upload failed"
+                [MText $ "Someone else became a maintainer of '"
+                      ++ display (packageName pkgid) ++ "' while this "
+                      ++ "upload was being checked."]
         -- checked again as it is added, in case of a concurrent upload
         maintainers <- liftIO $ queryMaintainersModuloCase pkgIndex (packageName pkgid)
         addResult <- updateAddPackage pkgid cabalfile uploadinfo (Just tarball) maintainers
         case addResult of
           Right () -> do
-             -- make package maintainers group for new package
-            let existedBefore = packageExists pkgIndex pkgid
+             -- announce the new package's maintainers group, claimed above
             when (not existedBefore) $ do
                 let group = maintainersGroup (packageName pkgid)
-                liftIO $ addUserToGroup group uid
                 runHook_ groupChangedHook (groupDesc group, True,uid,uid,"initial upload")
 
             runHook_ packageUploaded pkgid
